@@ -14,7 +14,11 @@
  * - never outlives the subject token and never comes with a refresh token.
  */
 import type { Context } from "hono"
-import { narrowScope, scopeList, type ResourceIndicatorOptions } from "./resource.js"
+import {
+  narrowScope,
+  scopeList,
+  type ResourceIndicatorOptions,
+} from "./resource.js"
 
 export const TOKEN_EXCHANGE_GRANT =
   "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -55,7 +59,9 @@ export interface TokenExchangeOptions {
   actor(input: {
     clientID: string
     subject: SubjectTokenClaims
-  }): Promise<{ sub: string } & Record<string, string>> | ({ sub: string } & Record<string, string>)
+  }):
+    | Promise<{ sub: string } & Record<string, string>>
+    | ({ sub: string } & Record<string, string>)
   /**
    * The person's sign-in may have been ended (user, session or client
    * revoked) since the subject token was issued. Return true to refuse.
@@ -201,7 +207,10 @@ export async function handleTokenExchange(
 
   // Scope: no wider than the subject token's, and only what the target offers
   const offered = new Set(deps.resources.scopes(resource))
-  const narrowed = narrowScope(subject.scope, form.get("scope") as string | null)
+  const narrowed = narrowScope(
+    subject.scope,
+    form.get("scope") as string | null,
+  )
   if (!narrowed.ok)
     return error(c, "invalid_scope", "Scope is wider than the subject token's")
   const scope = scopeList(narrowed.scope)
