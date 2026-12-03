@@ -140,7 +140,9 @@ describe("accessTokenClaims", () => {
     expect(claims.mode).toBe("access")
     expect(claims.properties).toEqual({ userID: "123" })
     expect(claims.auth_time).toBeGreaterThan(1)
-    for (const name of ["client_id", "scope", "object", "none", "nan"])
+    // client_id is the issuer's own claim (RFC 9068): the app's id, never the hook's value
+    expect(claims.client_id).toBe("app")
+    for (const name of ["scope", "object", "none", "nan"])
       expect(claims[name]).toBeUndefined()
     expect(claims.kept).toBe("yes")
   })
