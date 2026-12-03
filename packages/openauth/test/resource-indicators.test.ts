@@ -148,9 +148,12 @@ async function authorize(
   if (res.headers.get("location")?.startsWith(REDIRECT))
     return { res, verifier: challenge.verifier }
   // The provider redirect is relative: resolve it on the issuer's host, so `iss` is that host
-  res = await auth.request(new URL(res.headers.get("location")!, HOST).toString(), {
-    headers: { cookie: res.headers.get("set-cookie")! },
-  })
+  res = await auth.request(
+    new URL(res.headers.get("location")!, HOST).toString(),
+    {
+      headers: { cookie: res.headers.get("set-cookie")! },
+    },
+  )
   return { res, verifier: challenge.verifier }
 }
 
