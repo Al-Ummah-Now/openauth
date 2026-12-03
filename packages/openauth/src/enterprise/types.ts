@@ -181,6 +181,24 @@ export interface EnterpriseIssuerConfig<
    */
   extraClaimsSupported?: () => Promise<string[]>
 
+  /** Resource indicators (RFC 8707). See `IssuerInput.resources`. */
+  resources?: import("../resource.js").ResourceIndicatorOptions
+
+  /** Token exchange (RFC 8693). See `IssuerInput.tokenExchange`. */
+  tokenExchange?: import("../token-exchange.js").TokenExchangeOptions
+
+  /**
+   * Consent before a code is issued, also on silent single sign-on. See
+   * `IssuerInput.consent`. With it, `prompt_values_supported` lists consent.
+   */
+  consent?: import("../issuer.js").ConsentHook
+
+  /** See `IssuerInput.clientIdMetadataDocuments`. */
+  clientIdMetadataDocuments?: boolean
+
+  /** See `IssuerInput.scopesSupported`. */
+  scopesSupported?: readonly string[]
+
   /**
    * Device authorization grant (RFC 8628). See `IssuerInput.device`.
    * Requires `clientDb`.
@@ -681,6 +699,8 @@ export interface OIDCErrorResponse {
   error: string
   error_description: string
   state?: string
+  /** RFC 9207: the issuer that answered */
+  iss?: string
 }
 
 // ============================================
@@ -780,6 +800,10 @@ export interface EnterpriseAuthorizationState {
    * Scope
    */
   scope?: string
+  /**
+   * RFC 8707 resource (validated): the token's `aud`
+   */
+  resource?: string
   /**
    * Nonce for ID token
    */

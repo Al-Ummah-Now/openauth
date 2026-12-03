@@ -128,7 +128,7 @@ export async function handlePromptParameter(
   browserSession: BrowserSession | null,
   authorization: EnterpriseAuthorizationState,
   activeAccount: AccountSession | null = null,
-  options: { singleSignOn?: boolean } = {},
+  options: { singleSignOn?: boolean; issuer?: string } = {},
 ): Promise<PromptHandlerResult> {
   // Single sign-on: with no prompt (or prompt=consent), a browser that is
   // already signed in completes the authorization silently, so signing in to
@@ -145,7 +145,13 @@ export async function handlePromptParameter(
 
   switch (prompt) {
     case "none":
-      return handlePromptNone(ctx, browserSession, authorization, activeAccount)
+      return handlePromptNone(
+        ctx,
+        browserSession,
+        authorization,
+        activeAccount,
+        options.issuer,
+      )
 
     case "login":
       return handlePromptLogin()
@@ -189,6 +195,7 @@ async function handlePromptNone(
   browserSession: BrowserSession | null,
   authorization: EnterpriseAuthorizationState,
   activeAccount: AccountSession | null,
+  iss?: string,
 ): Promise<PromptHandlerResult> {
   // Check if user has an active session
   if (!browserSession || !browserSession.active_user_id || !activeAccount) {
@@ -198,6 +205,7 @@ async function handlePromptNone(
       error_description:
         "User is not authenticated. Interactive login is required.",
       state: authorization.state,
+      ...(iss ? { iss } : {}),
     })
 
     return {
@@ -212,6 +220,7 @@ async function handlePromptNone(
       error: "login_required",
       error_description: "Session has expired. Interactive login is required.",
       state: authorization.state,
+      ...(iss ? { iss } : {}),
     })
 
     return {
@@ -514,6 +523,7 @@ export function createOIDCErrorRedirect(
   if (error.state) {
     url.searchParams.set("state", error.state)
   }
+  if (error.iss) url.searchParams.set("iss", error.iss)
   return url.toString()
 }
 
@@ -535,6 +545,7 @@ export function createOIDCErrorFragment(
   if (error.state) {
     params.set("state", error.state)
   }
+  if (error.iss) params.set("iss", error.iss)
   url.hash = params.toString()
   return url.toString()
 }

@@ -8,6 +8,7 @@
  * grant, response type and method here works. `test/discovery.test.ts` requests
  * each advertised endpoint.
  */
+import { TOKEN_EXCHANGE_GRANT } from "./token-exchange.js"
 import {
   DEVICE_CODE_GRANT,
   deviceDiscovery,
@@ -21,6 +22,12 @@ export interface DiscoveryFeatures {
   device?: DeviceFlowOptions
   /** Developer documentation, when there is any. */
   documentation?: string
+  /** The token exchange grant (RFC 8693) is on. */
+  tokenExchange?: boolean
+  /** URL client ids resolve to Client ID Metadata Documents. */
+  clientIdMetadataDocuments?: boolean
+  /** `scopes_supported`, when the host lists them. */
+  scopes?: readonly string[]
 }
 
 export function authorizationServerMetadata(
@@ -42,11 +49,20 @@ export function authorizationServerMetadata(
       "implicit",
       "client_credentials",
       ...(features.device ? [DEVICE_CODE_GRANT] : []),
+      ...(features.tokenExchange ? [TOKEN_EXCHANGE_GRANT] : []),
     ],
     token_endpoint_auth_methods_supported: features.clients
       ? ["client_secret_basic", "client_secret_post", "none"]
       : ["client_secret_post", "none"],
     code_challenge_methods_supported: ["S256"],
+    // RFC 9207: authorization responses carry `iss`
+    authorization_response_iss_parameter_supported: true,
+    ...(features.clientIdMetadataDocuments
+      ? { client_id_metadata_document_supported: true }
+      : {}),
+    ...(features.scopes?.length
+      ? { scopes_supported: [...features.scopes] }
+      : {}),
     ...(features.clients
       ? {
           introspection_endpoint: `${iss}/token/introspect`,

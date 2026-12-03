@@ -192,6 +192,10 @@ export interface AuthorizationState {
   state: string
   client_id: string
   audience?: string
+  /** Granted scope (space-separated), see `resources`. */
+  scope?: string
+  /** RFC 8707 resource the token is for: its `aud`. */
+  resource?: string
   pkce?: {
     challenge: string
     method: "S256"
@@ -201,6 +205,35 @@ export interface AuthorizationState {
    * legacy `authorization` cookie so it is only used by its own tab.
    */
   flow?: string
+}
+
+/** The scope and resource of an authorization, for its code and tokens. */
+export function grantFields(authorization: {
+  scope?: string
+  resource?: string
+}): { scope?: string; resource?: string } {
+  return {
+    ...(authorization.scope ? { scope: authorization.scope } : {}),
+    ...(authorization.resource ? { resource: authorization.resource } : {}),
+  }
+}
+
+/**
+ * An OAuth error sent back to the client's redirect_uri, with `state` and
+ * (RFC 9207) `iss`.
+ */
+export function errorRedirectUrl(
+  redirectURI: string,
+  error: { error: string; description: string },
+  state: string | undefined,
+  iss: string | undefined,
+): string {
+  const url = new URL(redirectURI)
+  url.searchParams.set("error", error.error)
+  url.searchParams.set("error_description", error.description)
+  if (state) url.searchParams.set("state", state)
+  if (iss) url.searchParams.set("iss", iss)
+  return url.toString()
 }
 
 /**
@@ -230,6 +263,17 @@ import {
   verificationKeys,
 } from "./keys.js"
 import { authorizationServerMetadata } from "./discovery.js"
+import {
+  resolveResourceGrant,
+  narrowScope,
+  type ResourceIndicatorOptions,
+} from "./resource.js"
+import {
+  handleTokenExchange,
+  TOKEN_EXCHANGE_GRANT,
+  type SubjectTokenClaims,
+  type TokenExchangeOptions,
+} from "./token-exchange.js"
 import { validatePKCE } from "./pkce.js"
 import {
   type AuthorizationCodePayload,
@@ -729,7 +773,54 @@ export interface IssuerInput<
    *   claims are never served.
    */
   refresh?: RefreshHook
+  /**
+   * Resource indicators (RFC 8707): the APIs a client may ask a token for
+   * with `resource`, and the scopes each offers. The token's `aud` is then
+   * the resource, and its `scope` claim the granted scope.
+   */
+  resources?: ResourceIndicatorOptions
+  /**
+   * Token exchange (RFC 8693): a confidential client registered with the
+   * `urn:ietf:params:oauth:grant-type:token-exchange` grant trades a person's
+   * access token for one to another resource. Requires `clientDb` and
+   * `resources`. See token-exchange.ts.
+   */
+  tokenExchange?: TokenExchangeOptions
+  /**
+   * Called before an authorization code (or implicit token) is issued to a
+   * client. Return a response (a consent page) to show it instead; return
+   * undefined to issue the code. The consent page sends the person back to
+   * `/authorize` once they agree.
+   */
+  consent?: ConsentHook
+  /**
+   * Advertise `client_id_metadata_document_supported` (OAuth Client ID
+   * Metadata Documents): the host resolves URL client ids itself.
+   */
+  clientIdMetadataDocuments?: boolean
+  /** `scopes_supported` in the discovery documents. Left out when not set. */
+  scopesSupported?: readonly string[]
 }
+
+/** What {@link IssuerInput.consent} decides on. */
+export interface ConsentInput {
+  clientID: string
+  redirectURI: string
+  scope?: string
+  resource?: string
+  /** The subject id the code will be issued for. */
+  subject: string
+  type: string
+  properties: any
+  /** All parameters of the authorization, to send the person back. */
+  authorization: AuthorizationState
+}
+
+export type ConsentHook = (
+  input: ConsentInput,
+  req: Request,
+  ctx: Context,
+) => Promise<Response | undefined>
 
 /** Input of {@link IssuerInput.refresh}: the refresh token being redeemed. */
 export interface RefreshHookInput {
@@ -892,6 +983,14 @@ export function issuer<
     })
   }
 
+  // Token exchange (RFC 8693) needs registered confidential clients and
+  // resource indicators to name the target
+  const tokenExchangeOn = !!(
+    input.tokenExchange &&
+    input.resources &&
+    input.clientDb
+  )
+
   // Initialize revocation service
   const revocationService = new RevocationService({
     storage,
@@ -911,6 +1010,27 @@ export function issuer<
             await successOpts?.invalidate?.(
               await resolveSubject(type, properties),
             )
+            if (input.consent) {
+              const page = await input.consent(
+                {
+                  clientID: authorization.client_id,
+                  redirectURI: authorization.redirect_uri,
+                  ...(authorization.scope
+                    ? { scope: authorization.scope }
+                    : {}),
+                  ...(authorization.resource
+                    ? { resource: authorization.resource }
+                    : {}),
+                  subject,
+                  type: type as string,
+                  properties,
+                  authorization,
+                },
+                ctx.req.raw,
+                ctx,
+              )
+              if (page) return page
+            }
             if (authorization.response_type === "token") {
               const location = new URL(authorization.redirect_uri)
               const tokens = await generateTokens(ctx, {
@@ -925,11 +1045,14 @@ export function issuer<
                 authTime: Date.now(),
                 amr: subjectOpts?.amr ?? providerAmr,
                 ...(subjectOpts?.sid ? { sid: subjectOpts.sid } : {}),
+                ...grantFields(authorization),
               })
               location.hash = new URLSearchParams({
                 access_token: tokens.access,
                 refresh_token: tokens.refresh,
                 state: authorization.state || "",
+                // RFC 9207: which issuer answered
+                iss: issuer(ctx),
               }).toString()
               await finishFlow(ctx)
               return ctx.redirect(location.toString(), 302)
@@ -955,12 +1078,15 @@ export function issuer<
                   authTime: Date.now(),
                   amr: subjectOpts?.amr ?? providerAmr,
                   ...(subjectOpts?.sid ? { sid: subjectOpts.sid } : {}),
+                  ...grantFields(authorization),
                 },
                 AUTHORIZATION_CODE_TTL,
               )
               const location = new URL(authorization.redirect_uri)
               location.searchParams.set("code", code)
               location.searchParams.set("state", authorization.state || "")
+              // RFC 9207: which issuer answered
+              location.searchParams.set("iss", issuer(ctx))
               await finishFlow(ctx)
               return ctx.redirect(location.toString(), 302)
             }
@@ -1283,6 +1409,12 @@ export function issuer<
       sid?: string
       /** Native app install id: kept on the refresh token only. */
       installId?: string
+      /** Granted scope: kept on the refresh token, `scope` claim. */
+      scope?: string
+      /** RFC 8707 resource: kept on the refresh token, the token's `aud`. */
+      resource?: string
+      /** RFC 8693 actor (token exchange only): `act` claim, never stored. */
+      act?: Record<string, string>
     },
     opts?: {
       generateRefreshToken?: boolean
@@ -1305,6 +1437,7 @@ export function issuer<
       }
       delete refreshValue.timeUsed
       delete refreshValue.jti
+      delete refreshValue.act
       await storeRefreshToken(
         storage!,
         refreshKey(value.subject, refreshToken),
@@ -1329,9 +1462,16 @@ export function issuer<
         type: value.type,
         properties: value.properties,
         jti: value.jti ?? crypto.randomUUID(),
-        aud: value.clientID,
+        // RFC 8707: a token for a resource is only good there
+        aud: value.resource ?? value.clientID,
         iss: issuer(ctx),
         sub: value.subject,
+        // The app the person signed in to (RFC 9068 client_id)
+        client_id: value.clientID,
+        ...(typeof value.scope === "string" && value.scope
+          ? { scope: value.scope }
+          : {}),
+        ...(value.act ? { act: value.act } : {}),
         // OIDC auth_time (seconds): lets resource servers demand a recent
         // sign-in for sensitive actions (e.g. account deletion)
         ...(value.authTime
@@ -1514,6 +1654,9 @@ export function issuer<
           clients: !!clientAuthenticator,
           device: deviceToken ? input.device! : undefined,
           documentation: input.documentation,
+          tokenExchange: !!(tokenExchangeOn && clientAuthenticator),
+          clientIdMetadataDocuments: input.clientIdMetadataDocuments,
+          scopes: input.scopesSupported,
         }),
       )
     },
@@ -1604,6 +1747,17 @@ export function issuer<
             403,
           )
         }
+        // RFC 8707 §2.2: a resource named here must be the authorized one
+        const askedResource = form.get("resource")
+        if (askedResource && askedResource !== payload.resource) {
+          return c.json(
+            {
+              error: "invalid_target",
+              error_description: "Resource does not match the authorization",
+            },
+            400,
+          )
+        }
         // Client authentication: credentials that are presented must be
         // valid. A code issued without PKCE needs them when the client is
         // confidential, or always with pkce.requireForCodeExchange.
@@ -1678,6 +1832,51 @@ export function issuer<
           token_type: "bearer",
           expires_in: tokens.expiresIn,
           refresh_token: tokens.refresh,
+          ...(typeof payload.scope === "string" && payload.scope
+            ? { scope: payload.scope }
+            : {}),
+        })
+      }
+
+      if (grantType === TOKEN_EXCHANGE_GRANT && tokenExchangeOn) {
+        return handleTokenExchange(c, form, {
+          options: input.tokenExchange!,
+          resources: input.resources,
+          verify: async (ctx, token) => {
+            const keys = await allSigning()
+            return (
+              await jwtVerify<SubjectTokenClaims>(
+                token,
+                (header) => pickVerifyKey(keys, header),
+                {
+                  issuer: issuer(ctx),
+                  algorithms: [...new Set(keys.map((k) => k.alg))],
+                },
+              )
+            ).payload as SubjectTokenClaims
+          },
+          isJtiRevoked: (jti) => revocationService.isAccessTokenRevoked(jti),
+          authenticateClient: async (ctx, tokenForm) => {
+            const credentials = extractClientCredentials(ctx, tokenForm, false)
+            if (credentials.error) return credentials.error
+            if (
+              !clientAuthenticator ||
+              !credentials.clientId ||
+              !credentials.clientSecret
+            )
+              return invalidClientResponse(ctx)
+            const result = await clientAuthenticator.authenticateClient(
+              credentials.clientId,
+              credentials.clientSecret,
+            )
+            if (!result.client) return invalidClientResponse(ctx)
+            return {
+              clientID: credentials.clientId,
+              grantTypes: result.client.grant_types || [],
+            }
+          },
+          mint: (ctx, value) =>
+            generateTokens(ctx, value, { generateRefreshToken: false }),
         })
       }
 
@@ -1723,6 +1922,30 @@ export function issuer<
             {
               error: "invalid_grant",
               error_description: "Refresh token was not issued to this client",
+            },
+            400,
+          )
+        }
+        // RFC 8707 / RFC 6749 §6: the same resource, no wider scope
+        const refreshResource = form.get("resource")
+        if (refreshResource && refreshResource !== payload.resource) {
+          return c.json(
+            {
+              error: "invalid_target",
+              error_description: "Resource does not match the grant",
+            },
+            400,
+          )
+        }
+        const refreshScope = narrowScope(
+          payload.scope,
+          form.get("scope") as string | null,
+        )
+        if (!refreshScope.ok) {
+          return c.json(
+            {
+              error: "invalid_scope",
+              error_description: "Scope is wider than the grant",
             },
             400,
           )
@@ -1893,6 +2116,9 @@ export function issuer<
           token_type: "bearer",
           refresh_token: tokens.refresh,
           expires_in: tokens.expiresIn,
+          ...(typeof payload.scope === "string" && payload.scope
+            ? { scope: payload.scope }
+            : {}),
         })
       }
 
@@ -2122,6 +2348,25 @@ export function issuer<
         },
         400,
       )
+
+    // RFC 8707 resource and the scope it offers (resource.ts)
+    const grant = await resolveResourceGrant(input.resources, {
+      clientID: client_id,
+      resource: c.req.query("resource"),
+      resourceCount: c.req.queries("resource")?.length ?? 0,
+      scope: c.req.query("scope"),
+    })
+    if (!grant.ok)
+      return c.redirect(
+        errorRedirectUrl(
+          redirect_uri,
+          { error: grant.error, description: grant.description },
+          state,
+          issuer(c),
+        ),
+        302,
+      )
+    Object.assign(authorization, grantFields(grant))
 
     c.set("authorization", authorization)
     if (provider && !Object.hasOwn(input.providers, provider)) {
@@ -2857,6 +3102,8 @@ export function issuer<
     url.searchParams.set("error_description", oauth.description)
     // RFC 6749 §4.1.2.1: echo state so the client can match the error to its request
     if (authorization.state) url.searchParams.set("state", authorization.state)
+    // RFC 9207: which issuer answered
+    url.searchParams.set("iss", issuer(c))
     return c.redirect(url.toString())
   })
 

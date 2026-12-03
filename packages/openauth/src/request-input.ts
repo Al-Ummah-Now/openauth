@@ -10,6 +10,15 @@ export const TOKEN_LIMITS: Readonly<Record<string, number>> = {
   scope: 2048,
   provider: 128,
   install_id: 256,
+  // RFC 8707 resource indicator (one per request)
+  resource: 2048,
+  // RFC 8693 token exchange
+  subject_token: 16384,
+  subject_token_type: 128,
+  requested_token_type: 128,
+  actor_token: 16384,
+  actor_token_type: 128,
+  audience: 2048,
 }
 
 export const TOKEN_LOOKUP_LIMITS: Readonly<Record<string, number>> = {
