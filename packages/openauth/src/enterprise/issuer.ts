@@ -115,6 +115,8 @@ import {
 } from "./session-integration.js"
 
 import {
+  errorRedirectUrl,
+  grantFields,
   issuer as createBaseIssuer,
   NATIVE_AUTHORIZATION_KEY,
   normalizeIssuer,
@@ -124,6 +126,7 @@ import {
   unknownStateResponse,
 } from "../issuer.js"
 import { authorizationServerMetadata } from "../discovery.js"
+import { resolveResourceGrant } from "../resource.js"
 import { signingKeys, SIGNING_ALG } from "../keys.js"
 import { getRelativeUrl, isDomainMatch } from "../util.js"
 import {
@@ -634,6 +637,11 @@ export function createMultiTenantIssuer<
     issuer: configuredIssuer,
     documentation: config.documentation,
     accessTokenClaims: config.accessTokenClaims,
+    resources: config.resources,
+    tokenExchange: config.tokenExchange,
+    consent: config.consent,
+    clientIdMetadataDocuments: config.clientIdMetadataDocuments,
+    scopesSupported: config.scopesSupported,
     pkce: config.pkce,
     requireClientAuthentication: config.requireClientAuthentication,
     clientDb: config.clientDb,
@@ -857,6 +865,7 @@ export function createMultiTenantIssuer<
       scope: c.req.query("scope"),
       nonce: c.req.query("nonce"),
     }
+    const issuerUrl = getIssuerUrl(tenant, c.req.raw)
 
     // Missing core parameters: let the base issuer produce its standard errors
     // (no prompt / silent-auth handling without a validated redirect_uri).
@@ -945,16 +954,41 @@ export function createMultiTenantIssuer<
     // PKCE: only S256 is supported
     const challengeMethod = c.req.query("code_challenge_method")
     if (challengeMethod && challengeMethod !== "S256") {
-      const url = new URL(authorization.redirect_uri)
-      url.searchParams.set("error", "invalid_request")
-      url.searchParams.set(
-        "error_description",
-        "Unsupported code_challenge_method; only S256 is supported",
+      return c.redirect(
+        errorRedirectUrl(
+          authorization.redirect_uri,
+          {
+            error: "invalid_request",
+            description:
+              "Unsupported code_challenge_method; only S256 is supported",
+          },
+          authorization.state,
+          issuerUrl,
+        ),
+        302,
       )
-      if (authorization.state)
-        url.searchParams.set("state", authorization.state)
-      return c.redirect(url.toString(), 302)
     }
+
+    // RFC 8707 resource and its scopes (resource.ts). The base issuer checks
+    // the same again when it handles the sign-in; silent sign-on needs it here.
+    const grant = await resolveResourceGrant(config.resources, {
+      clientID: authorization.client_id,
+      resource: c.req.query("resource"),
+      resourceCount: c.req.queries("resource")?.length ?? 0,
+      scope: authorization.scope,
+    })
+    if (!grant.ok)
+      return c.redirect(
+        errorRedirectUrl(
+          authorization.redirect_uri,
+          { error: grant.error, description: grant.description },
+          authorization.state,
+          issuerUrl,
+        ),
+        302,
+      )
+    if (grant.resource) authorization.resource = grant.resource
+    authorization.scope = grant.scope
 
     // Update context map with authorization
     c.set(ENTERPRISE_CONTEXT_KEY, {
@@ -1002,7 +1036,7 @@ export function createMultiTenantIssuer<
       browserSession,
       authorization,
       effectiveActiveAccount,
-      { singleSignOn: config.singleSignOn },
+      { singleSignOn: config.singleSignOn, issuer: issuerUrl },
     )
 
     if (!promptResult.proceed) {
@@ -1040,6 +1074,25 @@ export function createMultiTenantIssuer<
       const identity = sessionIdentity(account.subject_properties)
       const silentResponder: OnSuccessResponder<SubjectPayload<Subjects>> = {
         async subject(type, properties, opts) {
+          // Same derivation as the base issuer: one `sub` per user.
+          const subject =
+            opts?.subject ?? (await resolveSubject(type, properties))
+          if (config.consent) {
+            const page = await config.consent(
+              {
+                clientID: authorization.client_id,
+                redirectURI: authorization.redirect_uri,
+                ...grantFields(authorization),
+                subject,
+                type: type as string,
+                properties,
+                authorization,
+              },
+              c.req.raw,
+              c,
+            )
+            if (page) return page
+          }
           const code = crypto.randomUUID()
           await storeAuthorizationCode(
             config.storage,
@@ -1047,9 +1100,7 @@ export function createMultiTenantIssuer<
             {
               type,
               properties,
-              // Same derivation as the base issuer: one `sub` per user.
-              subject:
-                opts?.subject ?? (await resolveSubject(type, properties)),
+              subject,
               redirectURI: authorization.redirect_uri,
               clientID: authorization.client_id,
               pkce: authorization.pkce,
@@ -1064,12 +1115,15 @@ export function createMultiTenantIssuer<
               authTime: account.authenticated_at,
               amr: opts?.amr ?? sessionAmr(account.subject_properties),
               ...(opts?.sid ? { sid: opts.sid } : {}),
+              ...grantFields(authorization),
             },
             AUTHORIZATION_CODE_TTL,
           )
           const location = new URL(authorization.redirect_uri)
           location.searchParams.set("code", code)
           location.searchParams.set("state", authorization.state || "")
+          // RFC 9207: which issuer answered
+          location.searchParams.set("iss", issuerUrl)
           return c.redirect(location.toString(), 302)
         },
       }
@@ -1217,6 +1271,13 @@ export function createMultiTenantIssuer<
           clients: !!config.clientDb,
           device: config.clientDb ? config.device : undefined,
           documentation: config.documentation,
+          tokenExchange: !!(
+            config.tokenExchange &&
+            config.resources &&
+            config.clientDb
+          ),
+          clientIdMetadataDocuments: config.clientIdMetadataDocuments,
+          scopes: config.scopesSupported,
         }),
         // Required by OpenID Connect Discovery. The algorithms are those of the
         // access tokens: this issuer signs no id_token (see response_types).
@@ -1236,8 +1297,13 @@ export function createMultiTenantIssuer<
           ...extraClaims,
         ],
         claim_types_supported: ["normal"],
-        // prompt=consent has no consent screen, so it is not listed
-        prompt_values_supported: ["none", "login", "select_account"],
+        // prompt=consent is listed only when there is a consent screen
+        prompt_values_supported: [
+          "none",
+          "login",
+          "select_account",
+          ...(config.consent ? ["consent"] : []),
+        ],
       })
     },
   )
@@ -1286,6 +1352,8 @@ export function createMultiTenantIssuer<
         if (authorization.state) {
           url.searchParams.set("state", authorization.state)
         }
+        const tenant = getTenant(c)
+        if (tenant) url.searchParams.set("iss", getIssuerUrl(tenant, c.req.raw))
         return c.redirect(url.toString())
       }
 
