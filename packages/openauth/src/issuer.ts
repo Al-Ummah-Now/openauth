@@ -1858,7 +1858,8 @@ export function issuer<
           isJtiRevoked: (jti) => revocationService.isAccessTokenRevoked(jti),
           authenticateClient: async (ctx, tokenForm) => {
             const credentials = extractClientCredentials(ctx, tokenForm, false)
-            if (credentials.error) return credentials.error
+            // No or unreadable credentials: 401 invalid_client (RFC 6749 §5.2)
+            if (credentials.error) return invalidClientResponse(ctx)
             if (
               !clientAuthenticator ||
               !credentials.clientId ||
