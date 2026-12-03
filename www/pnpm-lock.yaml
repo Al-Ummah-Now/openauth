@@ -4235,7 +4235,7 @@ packages:
       {
         integrity: sha512-OBwBN9AL4dqmETlpS2zasx+vTeWclWzkblfZk7KTA5j3jeOONz/tRCnZomUyvNg83wL5Zv9Ss6HMJXAgL8R2Yg==,
       }
-    engines: {node: '>=16 || 14 >=14.17'}
+    engines: { node: ">=16 || 14 >=14.17" }
     dependencies:
       brace-expansion: 2.1.8
     dev: true
