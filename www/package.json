@@ -23,7 +23,10 @@
   },
   "pnpm": {
     "overrides": {
-      "typedoc>minimatch": "9.0.9"
+      "typedoc>minimatch": "^11.0.8"
+    },
+    "patchedDependencies": {
+      "typedoc@0.27.9": "patches/typedoc@0.27.9.patch"
     }
   }
 }

@@ -5,7 +5,12 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  typedoc>minimatch: 9.0.9
+  typedoc>minimatch: ^11.0.8
+
+patchedDependencies:
+  typedoc@0.27.9:
+    hash: fu663u2x4vowjts5id2c4tssj4
+    path: patches/typedoc@0.27.9.patch
 
 dependencies:
   "@astrojs/markdown-remark":
@@ -33,7 +38,7 @@ dependencies:
 devDependencies:
   typedoc:
     specifier: ^0.27.5
-    version: 0.27.9(typescript@5.8.3)
+    version: 0.27.9(patch_hash=fu663u2x4vowjts5id2c4tssj4)(typescript@5.8.3)
 
 packages:
   /@astrojs/compiler-binding-android-arm64@0.5.3:
@@ -1184,6 +1189,13 @@ packages:
     dev: false
     optional: true
 
+  /@isaacs/nonrecursive-glob-match@1.1.0:
+    resolution:
+      {
+        integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==,
+      }
+    dev: true
+
   /@jridgewell/sourcemap-codec@1.6.0:
     resolution:
       {
@@ -2200,11 +2212,12 @@ packages:
       }
     dev: false
 
-  /balanced-match@1.0.2:
+  /balanced-match@4.0.4:
     resolution:
       {
-        integrity: sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw==,
+        integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==,
       }
+    engines: { node: 18 || 20 || >=22 }
     dev: true
 
   /bcp-47-match@2.0.3:
@@ -2232,13 +2245,14 @@ packages:
       }
     dev: false
 
-  /brace-expansion@2.1.8:
+  /brace-expansion@5.1.2:
     resolution:
       {
-        integrity: sha512-BnlDzDYQoplTsZSvPi86CNzmbcb07X8ufR8fk1zivaiEJlXJkiq1MQyDCVmlWcsWbj6aWXqHnrwwevbrm/Saig==,
+        integrity: sha512-ELhY3JEerIBbhgW+rh0/8glkZAaMqn1x3BAvp3yTULSEGozMK/5PT6WTdBgsdvJqwwmv7MAQNOydfYbvK1Vgfw==,
       }
+    engines: { node: 20 || >=22 }
     dependencies:
-      balanced-match: 1.0.2
+      balanced-match: 4.0.4
     dev: true
 
   /ccount@2.0.1:
@@ -4230,14 +4244,15 @@ packages:
       - supports-color
     dev: false
 
-  /minimatch@9.0.9:
+  /minimatch@11.0.10:
     resolution:
       {
-        integrity: sha512-OBwBN9AL4dqmETlpS2zasx+vTeWclWzkblfZk7KTA5j3jeOONz/tRCnZomUyvNg83wL5Zv9Ss6HMJXAgL8R2Yg==,
+        integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==,
       }
-    engines: { node: ">=16 || 14 >=14.17" }
+    engines: { node: 20 || >=22 }
     dependencies:
-      brace-expansion: 2.1.8
+      "@isaacs/nonrecursive-glob-match": 1.1.0
+      brace-expansion: 5.1.2
     dev: true
 
   /mri@1.2.0:
@@ -5205,7 +5220,7 @@ packages:
     dev: false
     optional: true
 
-  /typedoc@0.27.9(typescript@5.8.3):
+  /typedoc@0.27.9(patch_hash=fu663u2x4vowjts5id2c4tssj4)(typescript@5.8.3):
     resolution:
       {
         integrity: sha512-/z585740YHURLl9DN2jCWe6OW7zKYm6VoQ93H0sxZ1cwHQEQrUn5BJrEnkWhfzUdyO+BLGjnKUZ9iz9hKloFDw==,
@@ -5218,10 +5233,11 @@ packages:
       "@gerrit0/mini-shiki": 1.27.2
       lunr: 2.3.9
       markdown-it: 14.3.3
-      minimatch: 9.0.9
+      minimatch: 11.0.10
       typescript: 5.8.3
       yaml: 2.9.1
     dev: true
+    patched: true
 
   /typescript@5.8.3:
     resolution:
