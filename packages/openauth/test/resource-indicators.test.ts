@@ -120,7 +120,10 @@ function makeIssuer(extra: Record<string, unknown> = {}) {
 }
 type Auth = ReturnType<typeof makeIssuer>
 
-const form = (body: Record<string, string>, headers: Record<string, string> = {}) => ({
+const form = (
+  body: Record<string, string>,
+  headers: Record<string, string> = {},
+) => ({
   method: "POST",
   headers: {
     "Content-Type": "application/x-www-form-urlencoded",

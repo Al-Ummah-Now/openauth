@@ -110,7 +110,11 @@ export async function resolveResourceGrant(
         ),
       ]
   const list = [...new Set(granted)]
-  return { ok: true, resource, ...(list.length ? { scope: list.join(" ") } : {}) }
+  return {
+    ok: true,
+    resource,
+    ...(list.length ? { scope: list.join(" ") } : {}),
+  }
 }
 
 /**
