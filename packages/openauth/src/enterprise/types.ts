@@ -199,6 +199,9 @@ export interface EnterpriseIssuerConfig<
   /** See `IssuerInput.scopesSupported`. */
   scopesSupported?: readonly string[]
 
+  /** OpenID Connect ID tokens. See `IssuerInput.idToken`. */
+  idToken?: import("../id-token.js").IdTokenOptions
+
   /**
    * Device authorization grant (RFC 8628). See `IssuerInput.device`.
    * Requires `clientDb`.
