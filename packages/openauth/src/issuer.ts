@@ -196,6 +196,8 @@ export interface AuthorizationState {
   scope?: string
   /** RFC 8707 resource the token is for: its `aud`. */
   resource?: string
+  /** OIDC `nonce` of the request: echoed in the ID token. */
+  nonce?: string
   pkce?: {
     challenge: string
     method: "S256"
@@ -266,8 +268,16 @@ import { authorizationServerMetadata } from "./discovery.js"
 import {
   resolveResourceGrant,
   narrowScope,
+  scopeList,
   type ResourceIndicatorOptions,
 } from "./resource.js"
+import {
+  accessTokenHash,
+  idTokenTtl,
+  profileClaims,
+  wantsIdToken,
+  type IdTokenOptions,
+} from "./id-token.js"
 import {
   handleTokenExchange,
   TOKEN_EXCHANGE_GRANT,
@@ -800,6 +810,12 @@ export interface IssuerInput<
   clientIdMetadataDocuments?: boolean
   /** `scopes_supported` in the discovery documents. Left out when not set. */
   scopesSupported?: readonly string[]
+  /**
+   * OpenID Connect ID tokens. When the granted scope contains `openid`, the
+   * authorization_code and refresh_token grants also return an `id_token`
+   * signed with the access tokens' key. See id-token.ts.
+   */
+  idToken?: IdTokenOptions
 }
 
 /** What {@link IssuerInput.consent} decides on. */
@@ -1078,6 +1094,10 @@ export function issuer<
                   authTime: Date.now(),
                   amr: subjectOpts?.amr ?? providerAmr,
                   ...(subjectOpts?.sid ? { sid: subjectOpts.sid } : {}),
+                  // OIDC: echoed in the ID token, never kept past the code
+                  ...(authorization.nonce
+                    ? { nonce: authorization.nonce }
+                    : {}),
                   ...grantFields(authorization),
                 },
                 AUTHORIZATION_CODE_TTL,
@@ -1516,6 +1536,61 @@ export function issuer<
     return tokens
   }
 
+  /**
+   * An OpenID Connect ID token for a grant whose scope has `openid`, signed
+   * with the access tokens' key (same `kid`, verifiable with the JWKS).
+   */
+  async function signIdToken(
+    ctx: Context,
+    value: {
+      type: string
+      properties: any
+      subject: string
+      clientID: string
+      scope: string
+      /** The access token issued with it, for `at_hash`. */
+      accessToken: string
+      /** When the user authenticated (ms). */
+      authTime?: number
+      amr?: string[]
+      sid?: string
+      /** The authorization request's nonce (code exchange only). */
+      nonce?: string
+    },
+  ) {
+    const key = await signingKey()
+    const now = Math.floor(Date.now() / 1000)
+    const scopes = scopeList(value.scope)
+    const profile = await profileClaims(input.idToken, {
+      type: value.type,
+      properties: value.properties,
+      subject: value.subject,
+      clientID: value.clientID,
+      scopes,
+    })
+    const atHash = await accessTokenHash(value.accessToken, key.alg)
+    return await new SignJWT({
+      ...profile,
+      iss: issuer(ctx),
+      sub: value.subject,
+      aud: value.clientID,
+      azp: value.clientID,
+      ...(typeof value.authTime === "number"
+        ? { auth_time: Math.floor(value.authTime / 1000) }
+        : {}),
+      ...(typeof value.nonce === "string" ? { nonce: value.nonce } : {}),
+      ...(Array.isArray(value.amr) && value.amr.length
+        ? { amr: value.amr }
+        : {}),
+      ...(typeof value.sid === "string" && value.sid ? { sid: value.sid } : {}),
+      ...(atHash ? { at_hash: atHash } : {}),
+    })
+      .setIssuedAt(now)
+      .setExpirationTime(now + idTokenTtl(input.idToken))
+      .setProtectedHeader({ alg: key.alg, kid: key.id, typ: "JWT" })
+      .sign(key.private)
+  }
+
   async function decrypt(value: string) {
     return JSON.parse(
       new TextDecoder().decode(
@@ -1821,12 +1896,23 @@ export function issuer<
         }
         // Native apps name their install, so one device's tokens can be revoked
         const installId = parseInstallId(form.get("install_id"))
+        // The nonce belongs to this response's ID token only: never stored
+        // on the refresh token (a refreshed ID token has none, OIDC §12.2).
+        const { nonce, ...grantValue } = payload
         const tokens = await generateTokens(c, {
-          ...payload,
+          ...grantValue,
           family: grant.family,
           jti: grant.jti,
           ...(installId ? { installId } : {}),
         })
+        const idToken = wantsIdToken(payload.scope)
+          ? await signIdToken(c, {
+              ...grantValue,
+              scope: payload.scope,
+              accessToken: tokens.access,
+              ...(typeof nonce === "string" ? { nonce } : {}),
+            })
+          : undefined
         return c.json({
           access_token: tokens.access,
           token_type: "bearer",
@@ -1835,6 +1921,7 @@ export function issuer<
           ...(typeof payload.scope === "string" && payload.scope
             ? { scope: payload.scope }
             : {}),
+          ...(idToken ? { id_token: idToken } : {}),
         })
       }
 
@@ -2100,6 +2187,20 @@ export function issuer<
           { ...payload, properties: currentProperties },
           { generateRefreshToken },
         )
+        // OIDC §12.2: same iss, sub, aud and azp, the original auth_time
+        const refreshedIdToken = wantsIdToken(payload.scope)
+          ? await signIdToken(c, {
+              type: payload.type,
+              properties: currentProperties,
+              subject: payload.subject,
+              clientID: payload.clientID,
+              scope: payload.scope,
+              accessToken: tokens.access,
+              authTime: payload.authTime,
+              amr: payload.amr,
+              sid: payload.sid,
+            })
+          : undefined
 
         // Fire audit event for token refresh if configured
         if (input.audit?.hooks?.onTokenRefreshed) {
@@ -2120,6 +2221,7 @@ export function issuer<
           ...(typeof payload.scope === "string" && payload.scope
             ? { scope: payload.scope }
             : {}),
+          ...(refreshedIdToken ? { id_token: refreshedIdToken } : {}),
         })
       }
 
@@ -2303,12 +2405,14 @@ export function issuer<
     const audience = c.req.query("audience")
     const code_challenge = c.req.query("code_challenge")
     const code_challenge_method = c.req.query("code_challenge_method")
+    const nonce = c.req.query("nonce")
     const authorization: AuthorizationState = {
       response_type,
       redirect_uri,
       state,
       client_id,
       audience,
+      ...(nonce ? { nonce } : {}),
       pkce:
         code_challenge && code_challenge_method
           ? {
@@ -2493,7 +2597,12 @@ export function issuer<
     // doesn't match the key.
     const iss = issuer(c)
 
-    type Claims = { mode?: string; type?: string; properties?: unknown }
+    type Claims = {
+      mode?: string
+      type?: string
+      properties?: unknown
+      sub?: string
+    }
     let payload: Claims
     try {
       payload = (
@@ -2516,7 +2625,12 @@ export function issuer<
     if (!schema) return invalidToken()
     const validated = await schema["~standard"].validate(payload.properties)
     if (validated.issues) return invalidToken()
-    return c.json(validated.value as SubjectSchema)
+    // OIDC Core §5.3.2: `sub` always, the same as the ID token's. The
+    // subject's properties stay at the top level as before.
+    return c.json({
+      ...(validated.value as Record<string, unknown>),
+      ...(typeof payload.sub === "string" ? { sub: payload.sub } : {}),
+    })
   })
 
   /**

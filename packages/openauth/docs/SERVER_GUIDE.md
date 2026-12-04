@@ -1469,6 +1469,40 @@ The issuer exposes the following OAuth/OIDC endpoints:
 | `/token/introspect`                       | POST   | Token introspection (RFC 7662) |
 | `/token/revoke`                           | POST   | Token revocation (RFC 7009)    |
 
+### OpenID Connect ID tokens
+
+When the authorization request's `scope` contains `openid`, the
+`authorization_code` grant returns an `id_token` next to the access token, and
+so does every `refresh_token` grant of that sign-in. Other grants never return
+one, and requests without `openid` are unchanged.
+
+The ID token is signed with the access tokens' key (same `alg` and `kid`), so a
+relying party verifies it with `/.well-known/jwks.json`. Its claims:
+
+- `iss` (the issuer URL), `sub` (the access token's subject), `aud` and `azp`
+  (the client id), `iat`, `exp`
+- `auth_time` (the original sign-in, also after a refresh), `amr`, `sid` when
+  known
+- `nonce`, exactly as sent to `/authorize` (code exchange only; refreshed ID
+  tokens have none)
+- `at_hash` of the access token returned with it
+- `email` / `email_verified` with the `email` scope, and the standard profile
+  claims (`name`, …) with the `profile` scope, when the subject's properties
+  or the `idToken.claims` hook provide them. Nothing else of the subject.
+
+```ts
+issuer({
+  // ...
+  idToken: {
+    ttl: 300, // seconds, the default
+    // Standard claims the subject's properties don't hold
+    claims: async ({ subject }) => ({ email_verified: true }),
+  },
+})
+```
+
+`/userinfo` returns the standard `sub` next to the subject's properties.
+
 ### Provider Endpoints
 
 Each provider exposes routes under `/{provider}/`:
