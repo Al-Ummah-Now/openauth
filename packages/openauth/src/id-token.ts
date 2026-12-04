@@ -83,9 +83,7 @@ export interface IdTokenOptions {
   claims?: (
     input: IdTokenClaimsInput,
   ) =>
-    | Promise<IdTokenProfileClaims | undefined>
-    | IdTokenProfileClaims
-    | undefined
+    Promise<IdTokenProfileClaims | undefined> | IdTokenProfileClaims | undefined
 }
 
 /** True when the space-separated scope contains `openid`. */
