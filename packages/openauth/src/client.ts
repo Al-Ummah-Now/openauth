@@ -1103,7 +1103,14 @@ export function createClient(input: ClientInput): Client {
       // Issuers before 1.0.63 answer a bad token with 200 and an error body
       if (res.json.error === "invalid_token")
         return { err: new AuthRequestError("invalid_token") }
-      const validated = await subject["~standard"].validate(res.json)
+      let validated = await subject["~standard"].validate(res.json)
+      // Issuers since OIDC ID tokens add the standard `sub`: a strict subject
+      // schema that doesn't list it still reads the properties.
+      if (validated.issues && res.json && typeof res.json === "object") {
+        const { sub: _sub, ...properties } = res.json as Record<string, unknown>
+        if (_sub !== undefined)
+          validated = await subject["~standard"].validate(properties)
+      }
       if (validated.issues)
         return malformed("The user info doesn't fit the subject")
       return { err: false, properties: validated.value as v1.InferOutput<T> }

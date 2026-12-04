@@ -642,6 +642,7 @@ export function createMultiTenantIssuer<
     consent: config.consent,
     clientIdMetadataDocuments: config.clientIdMetadataDocuments,
     scopesSupported: config.scopesSupported,
+    idToken: config.idToken,
     pkce: config.pkce,
     requireClientAuthentication: config.requireClientAuthentication,
     clientDb: config.clientDb,
@@ -1115,6 +1116,8 @@ export function createMultiTenantIssuer<
               authTime: account.authenticated_at,
               amr: opts?.amr ?? sessionAmr(account.subject_properties),
               ...(opts?.sid ? { sid: opts.sid } : {}),
+              // OIDC: echoed in the ID token
+              ...(authorization.nonce ? { nonce: authorization.nonce } : {}),
               ...grantFields(authorization),
             },
             AUTHORIZATION_CODE_TTL,
@@ -1277,14 +1280,17 @@ export function createMultiTenantIssuer<
             config.clientDb
           ),
           clientIdMetadataDocuments: config.clientIdMetadataDocuments,
-          scopes: config.scopesSupported,
+          // OIDC: the openid scope is always supported (ID tokens)
+          scopes: [...new Set(["openid", ...(config.scopesSupported ?? [])])],
         }),
-        // Required by OpenID Connect Discovery. The algorithms are those of the
-        // access tokens: this issuer signs no id_token (see response_types).
+        // Required by OpenID Connect Discovery. ID tokens are returned by the
+        // token endpoint (code flow, scope=openid) and signed with the access
+        // tokens' key, so the algorithms are the same.
         subject_types_supported: ["public"],
         id_token_signing_alg_values_supported: signingAlgs,
-        // Top-level access-token claims. The subject's own fields (roles,
-        // permissions, tenant) are under `properties`.
+        // Top-level claims of access and ID tokens. The subject's own fields
+        // (roles, permissions, tenant) are under `properties` of the access
+        // token; ID tokens carry email (scope=email) when the subject has one.
         claims_supported: [
           "sub",
           "iss",
@@ -1294,8 +1300,12 @@ export function createMultiTenantIssuer<
           "auth_time",
           "amr",
           "sid",
+          "azp",
+          "nonce",
+          "at_hash",
+          "email",
           ...extraClaims,
-        ],
+        ].filter((claim, i, all) => all.indexOf(claim) === i),
         claim_types_supported: ["normal"],
         // prompt=consent is listed only when there is a consent screen
         prompt_values_supported: [

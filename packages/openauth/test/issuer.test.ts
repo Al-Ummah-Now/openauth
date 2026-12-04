@@ -7,6 +7,7 @@ import {
   afterEach,
 } from "bun:test"
 import { object, string } from "valibot"
+import { decodeJwt } from "jose"
 import { issuer } from "../src/issuer.js"
 import { createClient } from "../src/client.js"
 import { createSubjects } from "../src/subject.js"
@@ -398,6 +399,10 @@ describe("user info", () => {
 
     const userinfo = await response.json()
 
-    expect(userinfo).toStrictEqual({ userID: "123" })
+    // The subject's properties, and the standard OIDC `sub`
+    expect(userinfo).toStrictEqual({
+      userID: "123",
+      sub: decodeJwt(tokens.access).sub,
+    })
   })
 })
