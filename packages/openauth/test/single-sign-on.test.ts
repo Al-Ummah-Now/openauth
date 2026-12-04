@@ -141,6 +141,17 @@ describe("single sign-on", () => {
     expect(b.properties.email).toBe(EMAIL)
   })
 
+  test("a silent sign-in keeps the OIDC nonce for the ID token", async () => {
+    const browser = new Browser(await createApp())
+    await browser.signIn(A)
+    const res = await browser.authorize(B, "&scope=openid&nonce=sso-nonce-1")
+    const toB = new URL(res.headers.get("location")!)
+    expect(toB.origin + toB.pathname).toBe(B.redirect)
+    const b = await codePayload(toB)
+    expect(b.nonce).toBe("sso-nonce-1")
+    expect(b.scope).toBe("openid")
+  })
+
   test("prompt=login forces the sign-in form", async () => {
     const browser = new Browser(await createApp())
     await browser.signIn(A)
