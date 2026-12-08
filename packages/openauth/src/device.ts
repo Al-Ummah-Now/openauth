@@ -15,6 +15,13 @@
  *   the device polls; it gets `authorization_pending`, `slow_down` (interval
  *   grows by 5 s), `access_denied`, `expired_token`, or the tokens (once).
  *
+ * RFC 8707 resource indicators work as on `/authorize`: `resource` on
+ * `/device_authorization` is checked by the same rules (one canonical,
+ * configured URI; required for clients that must name one), kept on the
+ * device record with the scope it grants, sent on to `/authorize` by
+ * `/activate`, and becomes the `aud` of the device's tokens and of every
+ * token refreshed from them.
+ *
  * Only clients registered (clientDb) with the device_code grant may use it.
  * Codes expire after `expiresIn` (default 600 s). Code lookups on /activate
  * and device authorization requests are rate limited.
@@ -34,6 +41,10 @@ import {
 import { DevicePage } from "./ui/device.js"
 import { restartLocale } from "./ui/restart.js"
 import { renderOptions } from "./ui/render.js"
+import {
+  type ResourceIndicatorOptions,
+  resolveResourceGrant,
+} from "./resource.js"
 
 export const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 /** Consonants only (no vowels: no words; no 0/O, 1/I lookalikes), per RFC 8628 §6.1. */
@@ -81,6 +92,10 @@ export interface DeviceGrant {
   amr?: string[]
   /** Refresh-token family started by the code the approval redeemed */
   family?: string
+  /** Granted scope (space-separated), see resource.ts */
+  scope?: string
+  /** RFC 8707 resource the tokens are for: their `aud` */
+  resource?: string
 }
 
 export interface DeviceRecord {
@@ -88,6 +103,8 @@ export interface DeviceRecord {
   clientName: string
   userCode: string
   scope?: string
+  /** RFC 8707 resource the device asked for (validated) */
+  resource?: string
   status: "pending" | "approved" | "denied"
   /** Initial polling interval (seconds); the current one is in {@link PollState}. */
   interval: number
@@ -122,6 +139,8 @@ interface DeviceFlowDeps {
   ) => Promise<{ access: string; refresh: string; expiresIn: number }>
   /** Revoke what a replayed authorization code was exchanged for. */
   revokeCodeGrant: (grant: CodeGrant) => Promise<void>
+  /** RFC 8707 resource indicators, as on `/authorize`. */
+  resources?: ResourceIndicatorOptions
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +414,14 @@ export function registerDeviceFlow(
         429,
       )
     }
-    const scope = form?.get("scope")?.toString() || undefined
+    // RFC 8707 resource and the scope it offers: the same rules as /authorize
+    const grant = await resolveResourceGrant(deps.resources, {
+      clientID: clientId,
+      resource: form?.get("resource")?.toString(),
+      resourceCount: form?.getAll("resource").length ?? 0,
+      scope: form?.get("scope")?.toString(),
+    })
+    if (!grant.ok) return oauthError(c, grant.error, grant.description)
     const deviceCode = randomToken(32)
     const hash = await hashDeviceCode(deviceCode)
     // Retry on the (unlikely) collision of a live user code
@@ -410,7 +436,8 @@ export function registerDeviceFlow(
       clientID: clientId,
       clientName: client.name,
       userCode,
-      scope,
+      ...(grant.scope ? { scope: grant.scope } : {}),
+      ...(grant.resource ? { resource: grant.resource } : {}),
       status: "pending",
       interval,
       expiresAt: Date.now() + expiresIn * 1000,
@@ -518,6 +545,8 @@ export function registerDeviceFlow(
     authorize.searchParams.set("code_challenge_method", "S256")
     if (found.record.scope)
       authorize.searchParams.set("scope", found.record.scope)
+    if (found.record.resource)
+      authorize.searchParams.set("resource", found.record.resource)
     authorize.searchParams.set("lang", locale)
     // Bind the sign-in to this browser: the callback only accepts the handle
     // from the browser that confirmed the code, so a captured authorize link
@@ -567,11 +596,14 @@ export function registerDeviceFlow(
       return page(c, { page: "failed" }, 400)
     }
     const payload = redeemed.payload as
-      (AuthorizationCodePayload & DeviceGrant) | undefined
+      | (AuthorizationCodePayload & DeviceGrant)
+      | undefined
     if (
       !payload ||
       payload.clientID !== record.clientID ||
       payload.redirectURI !== `${deps.issuer(c)}${DEVICE_CALLBACK_PATH}` ||
+      // The sign-in was for the resource the device asked for
+      (payload.resource || undefined) !== record.resource ||
       !payload.pkce ||
       !(await validatePKCE(
         h.verifier,
@@ -599,6 +631,8 @@ export function registerDeviceFlow(
       authTime: payload.authTime,
       amr: payload.amr,
       family,
+      ...(payload.scope ? { scope: payload.scope } : {}),
+      ...(payload.resource ? { resource: payload.resource } : {}),
     }
     if (
       !(await settle(h.deviceKey, record, {
@@ -635,12 +669,21 @@ export function registerDeviceFlow(
         "invalid_grant",
         "The device code was not issued to this client",
       )
+    // RFC 8707 §2.2: a resource named here must be the one asked for
+    const askedResource = form.get("resource")?.toString()
+    if (askedResource && askedResource !== record.resource)
+      return oauthError(
+        c,
+        "invalid_target",
+        "Resource does not match the authorization",
+      )
 
     if (record.status !== "pending") {
       // Final state: hand it out once. Of concurrent polls exactly one takes
       // the record; the others find it gone.
       const taken = (await atomic.take(deviceKey(hash))) as
-        DeviceRecord | undefined
+        | DeviceRecord
+        | undefined
       await atomic.remove(pollKey(hash))
       if (!taken)
         return oauthError(c, "expired_token", "The device code has expired")
@@ -654,6 +697,7 @@ export function registerDeviceFlow(
             token_type: "bearer",
             expires_in: tokens.expiresIn,
             refresh_token: tokens.refresh,
+            ...(taken.grant.scope ? { scope: taken.grant.scope } : {}),
           },
           200,
           { "Cache-Control": "no-store" },
