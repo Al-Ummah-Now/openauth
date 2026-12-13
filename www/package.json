@@ -23,7 +23,9 @@
   },
   "pnpm": {
     "overrides": {
-      "typedoc>minimatch": "^11.0.8"
+      "typedoc>minimatch": "^11.0.8",
+      "css-select@6>css-what": "^8.1.0",
+      "svgo@4>css-what": "^8.1.0"
     },
     "patchedDependencies": {
       "typedoc@0.27.9": "patches/typedoc@0.27.9.patch"
