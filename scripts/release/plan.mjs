@@ -271,7 +271,7 @@ function main(argv) {
             "api",
             `repos/${repository}/commits/${commit}/pulls`,
             "--jq",
-            "[.[] | select(.merged_at != null) | {number, title, body}]",
+            "[.[] | select(.merged_at != null) | {number, title, body, author: .user.login}]",
           ],
           { encoding: "utf8" },
         ),

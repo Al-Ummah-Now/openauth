@@ -16,16 +16,15 @@ test("generates bilingual notes and redacts security details", () => {
       {
         number: 2,
         title: "security: private details",
-        body: "Release note: private details",
+        body: "Release note: private details\nRelease note (ar): أصلحنا مشكلة أمنية.",
       },
     ],
   })
+  expect(result.products[0].summary).toEqual({
+    en: "You can use a new provider.",
+    ar: "يمكنك استخدام مزوّد جديد.",
+  })
   expect(result.products[0].highlights).toEqual([
-    {
-      kind: "new",
-      en: "You can use a new provider.",
-      ar: "يمكنك استخدام مزوّد جديد.",
-    },
     { kind: "security", en: "Security fix", ar: "إصلاح أمني" },
   ])
   expect(JSON.stringify(result)).not.toContain("private details")
