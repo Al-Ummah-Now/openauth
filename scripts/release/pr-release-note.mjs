@@ -3,7 +3,14 @@ import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
 
 export function parseReleaseNote(body) {
-  const lines = (body ?? "").replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/)
+  let inComment = false
+  const lines = (body ?? "").split(/\r?\n/).filter((line) => {
+    const start = line.lastIndexOf("<!--")
+    const end = line.lastIndexOf("-->")
+    const commented = inComment || start >= 0
+    if (start >= 0 || end >= 0) inComment = start > end
+    return !commented
+  })
   const english = lines.filter((line) => /^Release note:/i.test(line))
   const arabic = lines.filter((line) => /^Release note \(ar\):/i.test(line))
   const en = english[0]?.slice("Release note:".length).trim()
