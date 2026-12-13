@@ -1,18 +1,4 @@
-const copy = {
-  new: {
-    en: "Includes new sign-in features.",
-    ar: "يتضمّن مزايا جديدة لتسجيل الدخول.",
-  },
-  improved: {
-    en: "Includes improvements to the sign-in service.",
-    ar: "يتضمّن تحسينات على خدمة تسجيل الدخول.",
-  },
-  fixed: {
-    en: "Fixes problems with the sign-in service.",
-    ar: "يُصلح مشكلات في خدمة تسجيل الدخول.",
-  },
-  security: { en: "Security fix", ar: "إصلاح أمني" },
-}
+import { releaseEditorial } from "./pr-release-note.mjs"
 
 function kindOf(title) {
   if (/\b(security|vulnerability|CVE-\d+)\b/i.test(title)) return "security"
@@ -29,19 +15,6 @@ export function releaseNotes({
   prs,
 }) {
   const url = `https://github.com/${repository}`
-  const groups = new Set(prs.map(({ title }) => kindOf(title)))
-  const summaryKind =
-    ["new", "fixed", "improved", "security"].find((kind) => groups.has(kind)) ??
-    "improved"
-  const highlights = prs.map(({ title, body = "" }) => {
-    const kind = kindOf(title)
-    if (kind === "security") return { ...copy.security, kind }
-    const en = body?.match(/^Release note:\s*([^\r\n]+)/im)?.[1]?.trim()
-    const ar = body?.match(/^Release note \(ar\):\s*([^\r\n]+)/im)?.[1]?.trim()
-    return ar && !/[\p{Script=Latin}0-9·]/u.test(ar) && en
-      ? { en, ar, kind }
-      : { ...copy[kind], kind }
-  })
   return {
     schema: 1,
     repo: repository.split("/").at(-1),
@@ -52,15 +25,10 @@ export function releaseNotes({
     products: [
       {
         product: "openauth",
-        summary: copy[summaryKind],
-        highlights: [
-          ...new Map(
-            highlights.map((item) => [JSON.stringify(item), item]),
-          ).values(),
-        ],
+        ...releaseEditorial(prs, kindOf),
         technical: prs.map(({ number, title }) => ({
           pr: number,
-          title: kindOf(title) === "security" ? copy.security.en : title,
+          title: kindOf(title) === "security" ? "Security fix" : title,
           url: `${url}/pull/${number}`,
           area: "openauth",
         })),
@@ -83,10 +51,9 @@ export function releaseMarkdown(notes) {
   return [
     `## OpenAuth ${notes.tag}`,
     "",
-    product.summary.en,
-    "",
-    product.summary.ar,
-    "",
+    ...(product.summary
+      ? [plain(product.summary.en), "", plain(product.summary.ar), ""]
+      : []),
     ...product.highlights.flatMap(({ en, ar }) => [
       `- ${plain(en)}`,
       `  - ${plain(ar)}`,
