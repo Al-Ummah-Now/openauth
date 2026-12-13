@@ -10,6 +10,8 @@ import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 
+import { releaseMarkdown, releaseNotes } from "./release-notes.mjs"
+
 const PACKAGE = "packages/openauth/package.github.json"
 const STABLE = /^v(\d+)\.(\d+)\.(\d+)$/
 
@@ -253,16 +255,50 @@ function main(argv) {
   console.error(
     `${result.resume ? "Finishing" : "Publishing"} ${result.version} (${result.bump}, previous ${result.previousTag ?? "none"})`,
   )
-  writeFileSync(
-    arg("notes") ?? "release_notes.md",
-    notes({
-      version: result.version,
-      commits: result.commits,
+  const repository = arg("repository")
+  const output = arg("notes") ?? "release_notes.md"
+  if (arg("asset") && arg("event") !== "pr") {
+    const sha = arg("sha")
+    const range = result.previousTag ? `${result.previousTag}..${sha}` : sha
+    const prs = new Map()
+    for (const commit of gitAt(process.cwd())("rev-list", range)
+      .split("\n")
+      .filter(Boolean)) {
+      const merged = JSON.parse(
+        execFileSync(
+          "gh",
+          [
+            "api",
+            `repos/${repository}/commits/${commit}/pulls`,
+            "--jq",
+            "[.[] | select(.merged_at != null) | {number, title, body}]",
+          ],
+          { encoding: "utf8" },
+        ),
+      )
+      for (const pr of merged) prs.set(pr.number, pr)
+    }
+    const draft = releaseNotes({
+      repository,
+      tag: result.tag,
       previousTag: result.previousTag,
-      prNumber: arg("event") === "pr" ? arg("pr") : undefined,
-      repository: arg("repository"),
-    }),
-  )
+      publishedAt: new Date().toISOString(),
+      prs: [...prs.values()],
+    })
+    writeFileSync(arg("asset"), JSON.stringify(draft, null, 2) + "\n")
+    writeFileSync(output, releaseMarkdown(draft))
+  } else {
+    writeFileSync(
+      output,
+      notes({
+        version: result.version,
+        commits: result.commits,
+        previousTag: result.previousTag,
+        prNumber: arg("event") === "pr" ? arg("pr") : undefined,
+        repository,
+      }),
+    )
+  }
   process.stdout.write(
     [
       "skip=false",
