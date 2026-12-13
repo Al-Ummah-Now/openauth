@@ -136,7 +136,8 @@ jobs:
           # would count master's newer changes as the PR's own
           node scripts/release/plan.mjs --event "$EVENT" --sha "$SHA" --base "$SHA^1" --pr "$PR" \
             --run "$GITHUB_RUN_NUMBER" --bump "$BUMP" --repository "$GITHUB_REPOSITORY" \
-            --releases "$RUNNER_TEMP/releases.txt" --notes "$RUNNER_TEMP/release_notes.md" >> "$GITHUB_OUTPUT"
+            --releases "$RUNNER_TEMP/releases.txt" --notes "$RUNNER_TEMP/release_notes.md" \
+            --asset "$RUNNER_TEMP/release-notes.json" >> "$GITHUB_OUTPUT"
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.plan.outputs.skip != 'true'
@@ -262,8 +263,14 @@ jobs:
             exit 0
           fi
           args=(--title "$TAG" --notes-file "$RUNNER_TEMP/release_notes.md" --verify-tag)
-          if [ "$PRERELEASE" = true ]; then args+=(--prerelease --title "$TAG (Pre-release)"); else args+=(--latest); fi
-          gh release create "$TAG" "$TGZ" "$RUNNER_TEMP/served/SHA256SUMS" -R "$GITHUB_REPOSITORY" "${args[@]}"
+          assets=("$TGZ" "$RUNNER_TEMP/served/SHA256SUMS")
+          if [ "$PRERELEASE" = true ]; then
+            args+=(--prerelease --title "$TAG (Pre-release)")
+          else
+            args+=(--latest)
+            assets+=("$RUNNER_TEMP/release-notes.json")
+          fi
+          gh release create "$TAG" "${assets[@]}" -R "$GITHUB_REPOSITORY" "${args[@]}"
 
       - name: Comment on PR
         if: steps.plan.outputs.skip != 'true' && github.event_name == 'pull_request'

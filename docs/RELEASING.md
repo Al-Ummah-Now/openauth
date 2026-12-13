@@ -113,3 +113,17 @@ the hashes, but no attestation: an attestation means the package was built from 
   commit still holds, so this needs a commit that is not released yet (a merge that published nothing
   will do).
 - **Never** commit a version bump or a hand-edited release to `master`, and never move a tag.
+
+## Auth Admin release notes
+
+Stable GitHub releases include a version-one `release-notes.json` asset for
+the OpenAuth product and the matching bilingual notes in the release body.
+The publish workflow collects merged pull requests between stable tags.
+Authors can add a one-line `Release note:` in English and a matching
+`Release note (ar):` in Arabic to the PR body. When either line is missing,
+the draft uses bilingual change categories. Security PRs are described as
+“Security fix” in the public notes.
+
+Package prereleases retain the existing PR changelog. Stable notes are
+attached alongside the package and checksum after the registry copy is
+verified.
