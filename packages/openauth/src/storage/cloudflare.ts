@@ -22,6 +22,12 @@ import type { KVNamespace } from "@cloudflare/workers-types"
 import { joinKey, joinKeyLegacy, splitKey, StorageAdapter } from "./storage.js"
 
 /**
+ * KV's window for writes to one key (https://developers.cloudflare.com/kv/platform/limits/:
+ * one write per second to the same key), with a margin for clock skew.
+ */
+const SAME_KEY_WRITE_MS = 1100
+
+/**
  * Configure the Cloudflare KV store that's created.
  */
 export interface CloudflareStorageOptions {
@@ -48,11 +54,24 @@ export function CloudflareStorage(
     },
 
     async set(key: string[], value: any, expiry?: Date) {
-      await options.namespace.put(joinKey(key), JSON.stringify(value), {
-        expirationTtl: expiry
-          ? Math.max(Math.floor((expiry.getTime() - Date.now()) / 1000), 60)
-          : undefined,
-      })
+      const name = joinKey(key)
+      const body = JSON.stringify(value)
+      const put = () =>
+        options.namespace.put(name, body, {
+          expirationTtl: expiry
+            ? Math.max(Math.floor((expiry.getTime() - Date.now()) / 1000), 60)
+            : undefined,
+        })
+      try {
+        await put()
+      } catch {
+        // KV takes one write per second to the same key and refuses the next
+        // with 429 (a sign-in flow record is written at /authorize and again
+        // when a fast sign-in completes). Wait out that second and write once
+        // more; a put is idempotent, and a failure that persists still throws.
+        await new Promise((resolve) => setTimeout(resolve, SAME_KEY_WRITE_MS))
+        await put()
+      }
     },
 
     async remove(key: string[]) {
