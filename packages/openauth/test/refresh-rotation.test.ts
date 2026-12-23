@@ -8,7 +8,10 @@ import { createClient } from "../src/client.js"
 import { createSubjects } from "../src/subject.js"
 import { MemoryStorage } from "../src/storage/memory.js"
 import { Storage, type StorageAdapter } from "../src/storage/storage.js"
-import { removeAllRefreshTokens } from "../src/refresh-token.js"
+import {
+  loadRefreshToken,
+  removeAllRefreshTokens,
+} from "../src/refresh-token.js"
 import { EventualKV, SharedAtomicStore } from "./support/consistency-fakes.js"
 
 const HOST = "https://auth.example.com"
@@ -183,6 +186,27 @@ describe("compatibility and invalidation", () => {
     expect(results.every((r) => r.status === 200)).toBe(true)
     expect(new Set(results.map((r) => r.body.refresh_token)).size).toBe(1)
     expect(await Storage.get(env.kv.pop(), key)).toBeFalsy()
+  })
+
+  test("a token another request moves between this one's two reads is still found", async () => {
+    const env = pops(1, 0)
+    const key = ["oauth:refresh", "user:1", "old"]
+    const record = { clientID: "app", ttl: { access: 60, refresh: 3600 } }
+    await Storage.set(env.kv.pop(), key, record, 3600)
+    const other = env.kv.pop(env.d1.adapter())
+    const mine = env.kv.pop(env.d1.adapter())
+    // The atomic store was read (nothing there); the other request moves it before the plain read
+    const moved: StorageAdapter = {
+      ...mine,
+      get: async (k) => {
+        await loadRefreshToken(other, key)
+        return mine.get(k)
+      },
+    }
+    expect(await loadRefreshToken(moved, key)).toMatchObject(record)
+    expect(await loadRefreshToken(mine, [...key.slice(0, 2), "none"])).toBe(
+      undefined,
+    )
   })
 
   test("invalidating a subject removes its tokens from both stores", async () => {

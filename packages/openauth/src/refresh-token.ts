@@ -60,7 +60,9 @@ export async function loadRefreshToken(
   const value = await atomic.get(key)
   if (value || !Storage.isAtomic(storage)) return value ?? undefined
   const legacy = await Storage.get<RefreshTokenPayload>(storage, key)
-  if (!legacy) return undefined
+  // Gone from both: another request may have moved it between the two reads. It writes to
+  // the atomic store before it removes the plain copy, so a moved token is there by now.
+  if (!legacy) return (await atomic.get(key)) ?? undefined
   // The plain store does not say when it expires; keep it for its refresh TTL
   await atomic.add(key, legacy, at(legacy.ttl?.refresh ?? 60 * 60 * 24 * 365))
   await Storage.remove(storage, key)
