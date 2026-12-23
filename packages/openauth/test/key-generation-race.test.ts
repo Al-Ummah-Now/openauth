@@ -49,10 +49,11 @@ describe("fresh environment, many PoPs at once", () => {
   })
 
   test("without an atomic store the PoPs create different keys (the old defect)", async () => {
-    const kv = new EventualKV()
+    // A key reaches the other PoPs only after a minute, so each one creates its own
+    const kv = new EventualKV(60_000)
     const pops = Array.from({ length: 8 }, () => kv.pop())
     const results = await Promise.all(pops.map((p) => signingKeys(p)))
-    expect(new Set(results.map((keys) => keys[0].id)).size).toBeGreaterThan(1)
+    expect(new Set(results.map((keys) => keys[0].id)).size).toBe(8)
   })
 })
 

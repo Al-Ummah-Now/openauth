@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { object, string } from "valibot"
 import { decodeJwt } from "jose"
+import { codeKey, usedCodeKey } from "../src/authorization-code.js"
 import { issuer } from "../src/issuer.js"
 import { createClient } from "../src/client.js"
 import { createSubjects } from "../src/subject.js"
@@ -122,12 +123,18 @@ describe("single use under concurrency", () => {
     const kv = new EventualKV()
     const first = makeIssuer(kv.pop())
     const { code, verifier } = await getCode(first)
-    const pops = Array.from({ length: 8 }, () => makeIssuer(kv.pop()))
-    // Every PoP reads the code before any of them deletes it
+    // Every PoP has looked the code up, and seen it unused, before any of them
+    // redeems it. Doing it here makes that certain: left to the exchanges, a
+    // slow PoP could look only after a fast one had finished.
+    const stores = Array.from({ length: 8 }, () => kv.pop())
+    for (const store of stores) {
+      expect(await Storage.get(store, codeKey(code))).toBeTruthy()
+      expect(await Storage.get(store, usedCodeKey(code))).toBeUndefined()
+    }
     const results = await Promise.all(
-      Array.from({ length: 8 }, (_, i) => exchange(pops[i], code, verifier)),
+      stores.map((store) => exchange(makeIssuer(store), code, verifier)),
     )
-    expect(results.filter((r) => r.status === 200).length).toBeGreaterThan(1)
+    expect(results.filter((r) => r.status === 200).length).toBe(8)
   })
 })
 
