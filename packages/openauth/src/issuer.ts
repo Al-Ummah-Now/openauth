@@ -259,6 +259,7 @@ import { Storage, StorageAdapter } from "./storage/storage.js"
 import {
   activeSigningKey,
   encryptionKeys,
+  type KeyPair,
   keyState,
   legacySigningKeys,
   signingKeys,
@@ -652,6 +653,12 @@ export interface IssuerInput<
     render?: RenderOptions,
   ): Promise<Response>
   /**
+   * Called with every unexpected error (not an OauthError) that ends a sign-in:
+   * the browser returns to the app with `error=server_error` and no details, so
+   * this is where the host learns the cause. A throw is ignored.
+   */
+  onFlowError?(error: unknown, req: Request): void
+  /**
    * The friendly page shown when a sign-in can't be resumed links back to the
    * app that started it (origin of the flow's redirect_uri). When that client
    * is unknown (e.g. a bookmarked `/password/authorize`), it links here.
@@ -968,7 +975,6 @@ export function issuer<
     Promise.all([signingKeys(storage), legacySigningKeys(storage)]).then(
       ([a, b]) => [...a, ...b],
     )
-  const allEncryption = lazy(() => encryptionKeys(storage))
   // Chosen per call: a pending key starts signing at its activation time
   const signingKey = () => allSigning().then((all) => activeSigningKey(all))
   /**
@@ -987,7 +993,11 @@ export function issuer<
   }
   const verifyKey = async (header: { kid?: string }) =>
     pickVerifyKey(await allSigning(), header)
-  const encryptionKey = lazy(() => allEncryption().then((all) => all[0]))
+  // Kept once loaded. A load that failed or is still running is never kept: it
+  // belongs to one request, and the next one must be able to load the key.
+  let encryption: KeyPair | undefined
+  const encryptionKey = async () =>
+    (encryption ??= (await encryptionKeys(storage))[0])
 
   // Initialize client authentication if clientDb is provided
   let clientAuthenticator: ClientAuthenticator | undefined
@@ -3209,6 +3219,13 @@ export function issuer<
       throw stateErr
     }
     const url = new URL(authorization.redirect_uri)
+    if (!(err instanceof OauthError)) {
+      try {
+        input.onFlowError?.(err, c.req.raw)
+      } catch (hookErr) {
+        console.error("onFlowError failed", hookErr)
+      }
+    }
     // Never leak internal error details to the client; they are logged above.
     const oauth =
       err instanceof OauthError

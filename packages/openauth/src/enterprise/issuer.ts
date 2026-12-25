@@ -650,6 +650,7 @@ export function createMultiTenantIssuer<
     nativePasskey: config.nativePasskey,
     audit: config.audit,
     error: config.error,
+    onFlowError: config.onFlowError,
     restart: config.restart,
 
     // Allow check delegates to enterprise onAllow with tenant context
