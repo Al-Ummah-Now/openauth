@@ -46,8 +46,8 @@ interface KeyIndex {
 }
 
 /**
- * In-memory promise cache to prevent concurrent key generation within same isolate.
- * Maps storage instance + key type to the pending Promise.
+ * Loads in progress, per storage adapter and key type. Only used for stores
+ * without atomic operations, see `locked`.
  */
 const keyGenerationLocks = new WeakMap<
   StorageAdapter,
@@ -149,27 +149,61 @@ async function deserializeKeyPair(
  * read (and a KV list for legacy keys) plus PKCS8/SPKI imports every time.
  * Keys only change when a new one is created, which every process sees
  * within this TTL; the old key stays valid and published meanwhile.
+ *
+ * Only loaded key sets are shared, never a load in progress. In Cloudflare
+ * Workers a load belongs to the request that started it: when that request
+ * ends, the load never settles (or rejects for every other request awaiting
+ * it) and handlers attached to it never run, so a cached promise would fail
+ * every sign-in until its TTL. A request with no usable keys loads its own.
  */
 const KEY_CACHE_TTL_MS = 5 * 60 * 1000
-const keyCache = new Map<string, { at: number; keys: Promise<KeyPair[]> }>()
+/**
+ * For this long past the TTL, requests keep the cached keys while one of them
+ * reloads. After it that request counts as ended and each loads for itself.
+ */
+const KEY_REFRESH_GRACE_MS = 10 * 1000
+interface CachedKeys {
+  /** When the load of these keys started: they are at least this recent. */
+  at: number
+  keys: KeyPair[]
+  refreshing?: boolean
+}
+const keyCache = new Map<string, CachedKeys>()
+/** Raised by `clearKeyCache`: a load from before it is not cached after it. */
+let keyCacheGeneration = 0
 
-function cached(
+async function cached(
   storage: StorageAdapter,
   kind: string,
   load: () => Promise<KeyPair[]>,
 ): Promise<KeyPair[]> {
   if (!storage.scope) return load()
   const id = `${storage.scope}\u0000${kind}`
+  const at = Date.now()
+  const generation = keyCacheGeneration
   const hit = keyCache.get(id)
-  if (hit && Date.now() - hit.at < KEY_CACHE_TTL_MS) return hit.keys
-  const keys = load()
-  keyCache.set(id, { at: Date.now(), keys })
-  keys.catch(() => keyCache.delete(id))
-  return keys
+  if (hit) {
+    const age = at - hit.at
+    if (age < KEY_CACHE_TTL_MS) return hit.keys
+    if (hit.refreshing && age < KEY_CACHE_TTL_MS + KEY_REFRESH_GRACE_MS)
+      return hit.keys
+    hit.refreshing = true
+  }
+  try {
+    const keys = await load()
+    const current = keyCache.get(id)
+    if (generation === keyCacheGeneration && !(current && current.at > at))
+      keyCache.set(id, { at, keys })
+    return keys
+  } catch (err) {
+    if (hit) hit.refreshing = false
+    throw err
+  }
 }
 
 /** Drop cached key sets (tests, or after creating keys out of band). */
 export function clearKeyCache() {
+  keyCacheGeneration++
   keyCache.clear()
 }
 
@@ -238,22 +272,61 @@ export async function encryptionKeys(
   )
 }
 
-/** One load per storage and kind at a time within this isolate. */
-function locked(
+/** How long to wait for another caller's load before loading instead of it. */
+const LOCK_WAIT_MS = 2000
+
+/**
+ * One load at a time per storage adapter and kind, for stores without atomic
+ * operations: there, nothing else stops two callers from both creating the
+ * first key. Atomic stores decide that themselves (`loadOrCreate`), so their
+ * callers never wait on each other. A load that failed or takes too long (its
+ * request may have ended) is replaced by the first caller to notice.
+ */
+async function locked(
   storage: StorageAdapter,
   kind: string,
   load: () => Promise<KeyPair[]>,
 ): Promise<KeyPair[]> {
+  if (Storage.isAtomic(storage)) return load()
   let locks = keyGenerationLocks.get(storage)
   if (!locks) {
     locks = new Map()
     keyGenerationLocks.set(storage, locks)
   }
-  const existing = locks.get(kind)
-  if (existing) return existing
-  const promise = load().finally(() => locks!.delete(kind))
+  for (;;) {
+    const running = locks.get(kind)
+    if (!running) break
+    const keys = await settled(running, LOCK_WAIT_MS)
+    if (keys) return keys
+    if (locks.get(kind) === running) locks.delete(kind)
+  }
+  const promise = load()
   locks.set(kind, promise)
-  return promise
+  try {
+    return await promise
+  } finally {
+    if (locks.get(kind) === promise) locks.delete(kind)
+  }
+}
+
+/** The value of `promise`, or undefined when it fails or takes over `ms`. */
+async function settled<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ms)
+      }),
+    ])
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Keys an older version stored in the plain store. */
@@ -385,7 +458,7 @@ async function updateSigningIndex<T>(
     const out = change(index)
     if (!out) return null
     if (await atomic.replace(indexKey, index, out.next)) {
-      keyCache.clear()
+      clearKeyCache()
       return out.result
     }
   }

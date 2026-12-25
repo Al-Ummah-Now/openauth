@@ -42,25 +42,35 @@ function perRequest(kv: EventualKV, d1: SharedAtomicStore, scope?: string) {
 }
 
 describe("module-scope key cache", () => {
+  const loadAll = async (s: StorageAdapter) => {
+    await signingKeys(s)
+    await encryptionKeys(s)
+    await legacySigningKeys(s)
+  }
+
   test("100 requests with a scope: keys load once", async () => {
     const env = perRequest(new EventualKV(), new SharedAtomicStore(), "kv-1")
-    await Promise.all(
-      Array.from({ length: 100 }, async () => {
-        const s = env.make()
-        await signingKeys(s)
-        await encryptionKeys(s)
-        await legacySigningKeys(s)
-      }),
-    )
+    await loadAll(env.make())
     const first = { ...env.counts }
-    for (let i = 0; i < 100; i++) {
-      const s = env.make()
-      await signingKeys(s)
-      await encryptionKeys(s)
-      await legacySigningKeys(s)
-    }
-    expect(env.counts).toEqual(first)
     expect(first.scans).toBeLessThanOrEqual(3)
+    await Promise.all(Array.from({ length: 100 }, () => loadAll(env.make())))
+    for (let i = 0; i < 100; i++) await loadAll(env.make())
+    expect(env.counts).toEqual(first)
+  })
+
+  // A new process: requests that arrive before any load has finished cannot
+  // share it (key-load-recovery.test.ts), but each reads one row per kind only
+  test("requests at once in a new process: one index read each, no KV list", async () => {
+    const env = perRequest(new EventualKV(), new SharedAtomicStore(), "kv-3")
+    await loadAll(env.make())
+    clearKeyCache()
+    const before = { ...env.counts }
+    await Promise.all(Array.from({ length: 20 }, () => loadAll(env.make())))
+    expect(env.counts.scans).toBe(before.scans)
+    expect(env.counts.atomicGets - before.atomicGets).toBeLessThanOrEqual(60)
+    const warm = { ...env.counts }
+    await loadAll(env.make())
+    expect(env.counts).toEqual(warm)
   })
 
   test("the legacy RS512 list is kept in the atomic store: no KV list after the first", async () => {
