@@ -458,6 +458,13 @@ export interface EnterpriseIssuerConfig<
   ) => string | undefined | Promise<string | undefined>
 
   /**
+   * Called with every unexpected error that ends a sign-in with a redirect to
+   * the app (`error=server_error`); `onServerError` does not see those. See
+   * `IssuerInput.onFlowError`.
+   */
+  onFlowError?: (error: unknown, request: Request) => void
+
+  /**
    * Single sign-on across clients: when the browser already has an active
    * signed-in account, `/authorize` without `prompt` completes silently
    * (no sign-in form). `prompt=login` and `max_age` still force a sign-in.
