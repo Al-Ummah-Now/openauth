@@ -239,6 +239,28 @@ export interface PasswordConfig {
     email: string,
     info: { first: boolean },
   ) => Promise<boolean> | boolean
+  /**
+   * Called when the change password screen is sent again after its password was saved,
+   * and the password typed with it is compared with the saved one. `verify` does that; return
+   * its answer. Use this hook to count wrong tries like failed sign-ins, and return `false`
+   * without calling `verify` when there were too many.
+   *
+   * @example
+   * ```ts
+   * {
+   *   checkSavedPassword: async (email, verify) => {
+   *     if (!(await signIns.reserve(email))) return false
+   *     const right = await verify()
+   *     if (right) await signIns.release(email)
+   *     return right
+   *   }
+   * }
+   * ```
+   */
+  checkSavedPassword?: (
+    email: string,
+    verify: () => Promise<boolean>,
+  ) => Promise<boolean>
 }
 
 /**
@@ -380,8 +402,8 @@ export type PasswordLoginError =
 
 type StoredChangeState = PasswordChangeState & {
   approvedExternalRedirect?: true
-  /** The new password is saved: the same step sent again goes on to `redirect`. */
-  saved?: { email: string; record: string }
+  /** The new password is saved: the same step sent again within 15 minutes goes on to `redirect`. */
+  saved?: { email: string; record: string; at: number }
 }
 
 /** How long a confirmed code lets the user choose a new password. */
@@ -417,6 +439,7 @@ function turn(
   current: PasswordChanged,
   expiry: Date,
 ) {
+  const latest = (): Promise<PasswordChanged | undefined> => store.get(key)
   async function replace(next: PasswordChanged) {
     const mine = await store.replace(key, current, next, expiry)
     if (mine) current = next
@@ -424,9 +447,12 @@ function turn(
   }
   return {
     record: current.record,
-    // The password is saved by now: when this cannot be decided, the app is told
+    // The password is saved by now: only silent when another request of this confirmation tells the
+    // app. When a later change has the record, or this cannot be decided, the app is told
     mayTell: () =>
-      replace({ ...current, teller: crypto.randomUUID() }).catch(() => true),
+      replace({ ...current, teller: crypto.randomUUID() })
+        .then(async (mine) => mine || (await latest())?.by !== current.by)
+        .catch(() => true),
     async done(result: "saved" | "failed") {
       // Only tells a repeat of this step how it ended
       await replace({ ...current, result }).catch(() => undefined)
@@ -585,6 +611,18 @@ export function PasswordProvider(
         return current && (await fingerprint(current)) === record
           ? current
           : undefined
+      }
+
+      /** Is this the saved password? Tries can be counted by `checkSavedPassword`. */
+      async function isSaved(
+        email: string,
+        password: string,
+        saved: HashedPassword,
+      ) {
+        const verify = () => hasher.verify(password, saved)
+        return config.checkSavedPassword
+          ? config.checkSavedPassword(email, verify)
+          : verify()
       }
 
       routes.get("/authorize", async (c) =>
@@ -980,7 +1018,7 @@ export function PasswordProvider(
             const saved = await savedRecord(email, claim.record)
             if (!saved) return newCode()
             if (claim.type === "unfinished") await tell(claim)
-            return (await hasher.verify(password, saved))
+            return (await isSaved(email, password, saved))
               ? c.redirect(redirect, 302)
               : newCode()
           }
@@ -996,7 +1034,7 @@ export function PasswordProvider(
           await ctx.set<StoredChangeState>(c, "provider", 60 * 60 * 24, {
             type: "start",
             redirect,
-            saved: { email, record },
+            saved: { email, record, at: Date.now() },
             ...(provider.approvedExternalRedirect
               ? { approvedExternalRedirect: true }
               : {}),
@@ -1010,10 +1048,11 @@ export function PasswordProvider(
           provider.type === "start" &&
           provider.saved
         ) {
-          const { email, record } = provider.saved
-          const saved = email && (await savedRecord(email, record))
+          const { email, record, at } = provider.saved
+          const saved =
+            Date.now() - at < UPDATE_TTL && (await savedRecord(email, record))
           const password = formText(fd, "password", 4096)
-          return saved && password && (await hasher.verify(password, saved))
+          return saved && password && (await isSaved(email, password, saved))
             ? c.redirect(redirect, 302)
             : transition(
                 { type: "start", redirect: provider.redirect },
