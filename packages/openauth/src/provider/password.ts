@@ -212,6 +212,25 @@ export interface PasswordConfig {
    * ```
    */
   onPasswordChanged?: (email: string) => Promise<void>
+  /**
+   * Called on the change password screen when the email has no password yet, after
+   * its code was confirmed. Return `true` to save the new password as its first one;
+   * `onPasswordChanged` is then called as for any other change. Without this hook, or
+   * when it returns `false`, nothing is saved and the user goes back to `redirect`.
+   *
+   * Only allow emails that have an account that may sign in.
+   *
+   * @example
+   * ```ts
+   * {
+   *   allowFirstPassword: async (email) => {
+   *     const user = await userService.getUserByEmail(tenantId, email)
+   *     return user?.status === "active"
+   *   }
+   * }
+   * ```
+   */
+  allowFirstPassword?: (email: string) => Promise<boolean> | boolean
 }
 
 /**
@@ -299,6 +318,8 @@ export type PasswordChangeState =
       type: "update"
       redirect: string
       email: string
+      /** When the code was confirmed (ms). The new password must follow within 15 minutes. */
+      verifiedAt?: number
     }
 
 /**
@@ -349,7 +370,12 @@ export type PasswordLoginError =
 
 type StoredChangeState = PasswordChangeState & {
   approvedExternalRedirect?: true
+  /** The new password is saved: the same step sent again goes on to `redirect`. */
+  saved?: true
 }
+
+/** How long a confirmed code lets the user choose a new password. */
+const UPDATE_TTL = 15 * 60 * 1000
 
 // One mailbox and no characters reserved in storage keys.
 const EMAIL =
@@ -702,16 +728,23 @@ export function PasswordProvider(
             type: "update",
             email: provider.email,
             redirect: provider.redirect,
+            verifiedAt: Date.now(),
           })
         }
 
         if (action === "update" && provider.type === "update") {
+          if (!(Date.now() - (provider.verifiedAt ?? 0) < UPDATE_TTL))
+            return transition(
+              { type: "start", redirect: provider.redirect },
+              { type: "invalid_code" },
+            )
           const existing = await Storage.get(ctx.storage, [
             "email",
             provider.email,
             "password",
           ])
-          if (!existing) return c.redirect(redirect, 302)
+          if (!existing && !(await config.allowFirstPassword?.(provider.email)))
+            return c.redirect(redirect, 302)
 
           const password = formText(fd, "password", 4096)
           const repeat = formText(fd, "repeat", 4096)
@@ -763,8 +796,21 @@ export function PasswordProvider(
             await config.onPasswordChanged(provider.email)
           }
 
+          // One confirmed code, one new password
+          await ctx.set<StoredChangeState>(c, "provider", 60 * 60 * 24, {
+            type: "start",
+            redirect,
+            saved: true,
+            ...(provider.approvedExternalRedirect
+              ? { approvedExternalRedirect: true }
+              : {}),
+          })
           return c.redirect(redirect, 302)
         }
+
+        // Save pressed twice: the first one did it
+        if (action === "update" && provider.type === "start" && provider.saved)
+          return c.redirect(redirect, 302)
 
         return transition({ type: "start", redirect: provider.redirect })
       })
