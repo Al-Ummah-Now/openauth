@@ -370,6 +370,8 @@ export type PasswordLoginError =
 
 type StoredChangeState = PasswordChangeState & {
   approvedExternalRedirect?: true
+  /** The new password is saved: the same step sent again goes on to `redirect`. */
+  saved?: true
 }
 
 /** How long a confirmed code lets the user choose a new password. */
@@ -798,12 +800,17 @@ export function PasswordProvider(
           await ctx.set<StoredChangeState>(c, "provider", 60 * 60 * 24, {
             type: "start",
             redirect,
+            saved: true,
             ...(provider.approvedExternalRedirect
               ? { approvedExternalRedirect: true }
               : {}),
           })
           return c.redirect(redirect, 302)
         }
+
+        // Save pressed twice: the first one did it
+        if (action === "update" && provider.type === "start" && provider.saved)
+          return c.redirect(redirect, 302)
 
         return transition({ type: "start", redirect: provider.redirect })
       })

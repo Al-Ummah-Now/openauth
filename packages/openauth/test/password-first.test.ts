@@ -174,7 +174,7 @@ describe("a confirmed code", () => {
       { action: "update", password: "Other-pass-9", repeat: "Other-pass-9" },
       before,
     )
-    expect(again.status).toBe(200)
+    expect(again.status).toBe(302)
     expect(await s.stored()).toEqual(saved)
     expect(s.changed).toEqual([EMAIL])
   })
