@@ -29,7 +29,12 @@ const NEW = {
 const subjects = createSubjects({ user: object({ email: string() }) })
 
 type Allow = (email: string, info: { first: boolean }) => boolean
-function setup(allowPasswordChange?: Allow, storage = MemoryStorage()) {
+type Check = (email: string, verify: () => Promise<boolean>) => Promise<boolean>
+function setup(
+  allowPasswordChange?: Allow,
+  storage = MemoryStorage(),
+  checkSavedPassword?: Check,
+) {
   const changed: string[] = []
   let code = ""
   const auth = issuer({
@@ -44,6 +49,7 @@ function setup(allowPasswordChange?: Allow, storage = MemoryStorage()) {
           },
         }),
         allowPasswordChange,
+        checkSavedPassword,
         onPasswordChanged: async (email) => {
           changed.push(email)
         },
@@ -401,6 +407,32 @@ describe("a confirmed code", () => {
     finish()
   }, 15_000)
 
+  test("a later change that fails starts while the save is slow: the app still hears of this one", async () => {
+    const s = setup(() => true)
+    await s.confirm()
+    const first = s.copy()
+    const set = s.storage.set
+    const { finish, saving } = slowSave(s)
+    const slow = s.post(NEW, first)
+    await saving
+    await Bun.sleep(5)
+    s.fresh()
+    await s.confirm()
+    s.storage.set = async (key, ...rest) => {
+      if (key[2] === "password") throw new Error("down")
+      return set(key, ...rest)
+    }
+    const other = { ...NEW, password: "Other-pass-9", repeat: "Other-pass-9" }
+    await s.post(other)
+    expect(s.changed).toEqual([])
+    finish()
+    expect((await slow).status).toBe(302)
+    expect(s.changed).toEqual([EMAIL])
+    expect(await ScryptHasher().verify(NEW.password, await s.stored())).toBe(
+      true,
+    )
+  })
+
   test("another change was written in between: it looks again and goes on", async () => {
     const s = setup(() => true)
     await s.confirm()
@@ -411,6 +443,82 @@ describe("a confirmed code", () => {
     expect((await s.post(NEW)).status).toBe(302)
     expect(lost).toBe(2)
     expect(await s.stored()).toBeDefined()
+  })
+})
+
+describe("sent again after the save", () => {
+  const guess = (n: number) => ({
+    action: "update",
+    password: `Guess-pass-${n}`,
+    repeat: `Guess-pass-${n}`,
+  })
+  /** Counts wrong tries, at most `most`. */
+  function counted(most: number) {
+    let tries = 0
+    let checked = 0
+    const s = setup(
+      () => true,
+      MemoryStorage(),
+      async (email, verify) => {
+        expect(email).toBe(EMAIL)
+        if (tries >= most) return false
+        tries++
+        checked++
+        const right = await verify()
+        if (right) tries--
+        return right
+      },
+    )
+    return { s, checked: () => checked }
+  }
+
+  test("many tries at once are counted, and no more are checked than allowed", async () => {
+    const { s, checked } = counted(5)
+    await s.confirm()
+    expect((await s.post(NEW)).status).toBe(302)
+    expect(checked()).toBe(0)
+    // The right one does not use up a try
+    for (let i = 0; i < 6; i++) expect((await s.post(NEW)).status).toBe(302)
+    expect(checked()).toBe(6)
+    const at = s.copy()
+    const answers = await Promise.all(
+      Array.from({ length: 30 }, (_, n) =>
+        s.post(guess(n), { path: at.path, jar: new Map(at.jar) }),
+      ),
+    )
+    expect(answers.map((r) => r.status)).not.toContain(302)
+    expect(checked()).toBe(11)
+    expect(s.changed).toEqual([EMAIL])
+  }, 15_000)
+
+  test("also when they are sent together with the save", async () => {
+    const { s, checked } = counted(5)
+    await s.confirm()
+    const at = s.copy()
+    const answers = await Promise.all(
+      Array.from({ length: 20 }, (_, n) =>
+        s.post(guess(n), { path: at.path, jar: new Map(at.jar) }),
+      ),
+    )
+    expect(answers.filter((r) => r.status === 302)).toHaveLength(1)
+    expect(checked()).toBe(5)
+    expect(s.changed).toEqual([EMAIL])
+  }, 15_000)
+
+  test("it says saved for 15 minutes", async () => {
+    const { s, checked } = counted(5)
+    await s.confirm()
+    await s.post(NEW)
+    const after = s.copy()
+    const again = () => ({ path: after.path, jar: new Map(after.jar) })
+    const now = Date.now()
+    setSystemTime(new Date(now + 14 * 60 * 1000))
+    expect((await s.post(NEW, again())).status).toBe(302)
+    setSystemTime(new Date(now + 15 * 60 * 1000 + 1000))
+    const res = await s.post(NEW, again())
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain('name="email"')
+    expect(checked()).toBe(1)
   })
 })
 
@@ -435,6 +543,8 @@ describe("after the save", () => {
 
   test("the refresh tokens cannot be ended: the app still hears of it, and the user goes on", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {})
+    // Another file may have left its own spy, with its calls
+    log.mockClear()
     let tries = 0
     const s = await signedIn(async () => {
       tries++
