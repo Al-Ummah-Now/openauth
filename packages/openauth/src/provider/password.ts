@@ -37,7 +37,7 @@
  *
  * @packageDocumentation
  */
-import { Storage } from "../storage/storage.js"
+import { Storage, type StorageAdapter } from "../storage/storage.js"
 import { Provider } from "./provider.js"
 import { isAllowedRedirectScheme } from "../client/native.js"
 import { renderOptions, type RenderOptions } from "../ui/render.js"
@@ -212,6 +212,28 @@ export interface PasswordConfig {
    * ```
    */
   onPasswordChanged?: (email: string) => Promise<void>
+  /**
+   * Called on the change password screen after the code was confirmed, before the new
+   * password is saved: may this email get it? `first` says that it has no password yet.
+   * On `false` nothing is saved and the user goes back to `redirect`. Without this hook
+   * an existing password can be changed, and a first one is not saved.
+   *
+   * Only allow emails that have an account that may sign in.
+   *
+   * @example
+   * ```ts
+   * {
+   *   allowPasswordChange: async (email, { first }) => {
+   *     const user = await userService.getUserByEmail(tenantId, email)
+   *     return user?.status === "active"
+   *   }
+   * }
+   * ```
+   */
+  allowPasswordChange?: (
+    email: string,
+    info: { first: boolean },
+  ) => Promise<boolean> | boolean
 }
 
 /**
@@ -299,6 +321,10 @@ export type PasswordChangeState =
       type: "update"
       redirect: string
       email: string
+      /** When the code was confirmed (ms). The new password must follow within 15 minutes. */
+      verifiedAt?: number
+      /** Names this confirmation, which sets one password. */
+      confirmation?: string
     }
 
 /**
@@ -349,6 +375,65 @@ export type PasswordLoginError =
 
 type StoredChangeState = PasswordChangeState & {
   approvedExternalRedirect?: true
+  /** The new password is saved: the same step sent again goes on to `redirect`. */
+  saved?: true
+}
+
+/** How long a confirmed code lets the user choose a new password. */
+const UPDATE_TTL = 15 * 60 * 1000
+
+/** How long the same step sent twice waits for the first one to finish. */
+const SAVING_WAIT = 5000
+
+/** The email's last password change; kept as long as a confirmation from before it could be used. */
+type PasswordChanged = { at: number; by: string; saved?: true }
+const changedKey = (email: string) => ["password:changed", email]
+
+/**
+ * A confirmed code sets one password, and only when the password has not changed since it was
+ * confirmed. Decided in the atomic store, so it holds for requests at the same time and for an
+ * older copy of the flow's state.
+ *
+ * - `claimed`: this request may save; call `saved` when it has.
+ * - `repeat`: this confirmation saved its password already.
+ * - `refused`: used by a save that did not finish, or older than the last change.
+ */
+async function claimChange(
+  storage: StorageAdapter,
+  email: string,
+  confirmation: string,
+  verifiedAt: number,
+): Promise<
+  | { type: "claimed"; saved(): Promise<void> }
+  | { type: "repeat" }
+  | { type: "refused" }
+> {
+  const store = Storage.atomic(storage)
+  const key = changedKey(email)
+  const until = Date.now() + SAVING_WAIT
+  for (;;) {
+    const last: PasswordChanged | undefined = await store.get(key)
+    if (last?.by === confirmation) {
+      if (last.saved) return { type: "repeat" }
+      if (Date.now() >= until) return { type: "refused" }
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      continue
+    }
+    if (last && last.at >= verifiedAt) return { type: "refused" }
+    const now = Date.now()
+    const next: PasswordChanged = { at: now, by: confirmation }
+    const expiry = new Date(now + UPDATE_TTL)
+    const claimed = last
+      ? await store.replace(key, last, next, expiry)
+      : await store.add(key, next, expiry)
+    if (!claimed) continue
+    return {
+      type: "claimed",
+      async saved() {
+        await store.replace(key, next, { ...next, saved: true }, expiry)
+      },
+    }
+  }
 }
 
 // One mailbox and no characters reserved in storage keys.
@@ -588,6 +673,13 @@ export function PasswordProvider(
           ])
           if (existing)
             return transition({ type: "start" }, { type: "email_taken" })
+          // A code confirmed on the change password screen before this no longer counts
+          const now = Date.now()
+          await Storage.atomic(ctx.storage).set(
+            changedKey(provider.email),
+            { at: now, by: crypto.randomUUID() } satisfies PasswordChanged,
+            new Date(now + UPDATE_TTL),
+          )
           await Storage.set(
             ctx.storage,
             ["email", provider.email, "password"],
@@ -702,16 +794,35 @@ export function PasswordProvider(
             type: "update",
             email: provider.email,
             redirect: provider.redirect,
+            verifiedAt: Date.now(),
+            confirmation: crypto.randomUUID(),
           })
         }
 
         if (action === "update" && provider.type === "update") {
+          const { verifiedAt, confirmation } = provider
+          const newCode = () =>
+            transition(
+              { type: "start", redirect: provider.redirect },
+              { type: "invalid_code" },
+            )
+          if (
+            !verifiedAt ||
+            !confirmation ||
+            Date.now() - verifiedAt >= UPDATE_TTL
+          )
+            return newCode()
           const existing = await Storage.get(ctx.storage, [
             "email",
             provider.email,
             "password",
           ])
-          if (!existing) return c.redirect(redirect, 302)
+          const allowed = config.allowPasswordChange
+            ? await config.allowPasswordChange(provider.email, {
+                first: !existing,
+              })
+            : !!existing
+          if (!allowed) return c.redirect(redirect, 302)
 
           const password = formText(fd, "password", 4096)
           const repeat = formText(fd, "repeat", 4096)
@@ -746,11 +857,22 @@ export function PasswordProvider(
               })
           }
 
+          const hash = await hasher.hash(password)
+          const claim = await claimChange(
+            ctx.storage,
+            provider.email,
+            confirmation,
+            verifiedAt,
+          )
+          if (claim.type === "refused") return newCode()
+          if (claim.type === "repeat") return c.redirect(redirect, 302)
           await Storage.set(
             ctx.storage,
             ["email", provider.email, "password"],
-            await hasher.hash(password),
+            hash,
           )
+          // Only tells a repeat of this step that it is done; the password is saved either way
+          await claim.saved().catch(() => undefined)
           const subject = await Storage.get<string>(ctx.storage, [
             "email",
             provider.email,
@@ -763,8 +885,21 @@ export function PasswordProvider(
             await config.onPasswordChanged(provider.email)
           }
 
+          // One confirmed code, one new password
+          await ctx.set<StoredChangeState>(c, "provider", 60 * 60 * 24, {
+            type: "start",
+            redirect,
+            saved: true,
+            ...(provider.approvedExternalRedirect
+              ? { approvedExternalRedirect: true }
+              : {}),
+          })
           return c.redirect(redirect, 302)
         }
+
+        // Save pressed twice: the first one did it
+        if (action === "update" && provider.type === "start" && provider.saved)
+          return c.redirect(redirect, 302)
 
         return transition({ type: "start", redirect: provider.redirect })
       })
