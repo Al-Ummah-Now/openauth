@@ -196,6 +196,80 @@ describe("PasswordProvider checkCode", () => {
     ).toBeUndefined()
   })
 
+  test("change: asked again and nothing was sent: the code before it still works, if the hook accepts it", async () => {
+    const auth = createAuth()
+    const jar = await changeAtCodeStep(auth)
+    const sent = codes.get(EMAIL)!
+    // The app sends no more: the code it knows stays the first one
+    for (let i = 0; i < 3; i++) {
+      await post(auth, "/password/change", jar, {
+        action: "code",
+        email: EMAIL,
+      })
+      codes.set(EMAIL, sent)
+    }
+    await post(auth, "/password/change", jar, {
+      action: "verify",
+      code: wrong(sent),
+    })
+    const res = await post(auth, "/password/change", jar, {
+      action: "verify",
+      code: sent,
+    })
+    expect(await res.text()).toContain('name="repeat"')
+  })
+
+  test("change: once a new code was sent, the one before it is refused", async () => {
+    for (const withHook of [true, false]) {
+      const auth = createAuth(withHook)
+      const jar = await changeAtCodeStep(auth)
+      const first = codes.get(EMAIL)!
+      do
+        await post(auth, "/password/change", jar, {
+          action: "code",
+          email: EMAIL,
+        })
+      while (codes.get(EMAIL) === first)
+      const res = await post(auth, "/password/change", jar, {
+        action: "verify",
+        code: first,
+      })
+      expect(await res.text()).not.toContain('name="repeat"')
+    }
+  })
+
+  test("change: a code of another flow, or for another email of this one, is refused although the hook accepts it", async () => {
+    const auth = createAuth()
+    const jar = await changeAtCodeStep(auth)
+    const mine = codes.get(EMAIL)!
+    const other = await start(auth, "/password/change")
+    const elsewhere = "someone@example.com"
+    await post(auth, "/password/change", other, {
+      action: "code",
+      email: elsewhere,
+    })
+    const theirs = codes.get(elsewhere)!
+    codes.set(EMAIL, theirs === mine ? wrong(mine) : theirs)
+    const res = await post(auth, "/password/change", jar, {
+      action: "verify",
+      code: codes.get(EMAIL)!,
+    })
+    expect(await res.text()).not.toContain('name="repeat"')
+
+    // The same flow goes on with another email: its codes for the first one are gone
+    await post(auth, "/password/change", jar, {
+      action: "code",
+      email: elsewhere,
+    })
+    if (codes.get(elsewhere) === mine) return
+    codes.set(elsewhere, mine)
+    const next = await post(auth, "/password/change", jar, {
+      action: "verify",
+      code: mine,
+    })
+    expect(await next.text()).not.toContain('name="repeat"')
+  })
+
   test("without the hook the flow's own code still decides", async () => {
     const auth = createAuth(false)
     const jar = await changeAtCodeStep(auth)
