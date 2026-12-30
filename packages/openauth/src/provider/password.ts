@@ -159,7 +159,9 @@ export interface PasswordConfig {
    * can replay, so the provider itself cannot count attempts. Use this hook to
    * enforce an attempt limit and an expiry in a strongly consistent store,
    * keyed by email (the code was handed to `sendCode` with the same email).
-   * The code must also match the one the provider generated for this flow.
+   * The code must also be one the provider generated for this flow: the newest,
+   * or on the change password screen also an earlier one, so when `sendCode`
+   * sent no new code, the one before it still works if this hook accepts it.
    *
    * @example
    * ```ts
@@ -402,9 +404,14 @@ export type PasswordLoginError =
 
 type StoredChangeState = PasswordChangeState & {
   approvedExternalRedirect?: true
+  /** Codes generated before the newest one for the same email, in this flow. */
+  earlierCodes?: string[]
   /** The new password is saved: the same step sent again within 15 minutes goes on to `redirect`. */
   saved?: { email: string; record: string; at: number }
 }
+
+/** How many earlier codes a change flow remembers. */
+const EARLIER_CODES = 20
 
 /** How long a confirmed code lets the user choose a new password. */
 const UPDATE_TTL = 15 * 60 * 1000
@@ -593,10 +600,13 @@ export function PasswordProvider(
     email: string,
     code: string | undefined,
     expected: string,
+    earlier: string[] = [],
   ) {
     if (!code) return false
     if (config.checkCode && !(await config.checkCode(email, code))) return false
-    return timingSafeCompare(code, expected)
+    // Which of the flow's codes is still good is the hook's to say; without it only the newest is
+    const own = config.checkCode ? [expected, ...earlier] : [expected]
+    return own.filter((one) => timingSafeCompare(code, one)).length > 0
   }
   return {
     type: "password",
@@ -880,7 +890,7 @@ export function PasswordProvider(
             : fallback
 
         async function transition(
-          next: PasswordChangeState,
+          next: StoredChangeState,
           err?: PasswordChangeError,
         ) {
           await ctx.set<StoredChangeState>(c, "provider", 60 * 60 * 24, {
@@ -916,12 +926,27 @@ export function PasswordProvider(
             code,
             email,
             redirect: provider.redirect,
+            ...(provider.type === "code" && provider.email === email
+              ? {
+                  earlierCodes: [
+                    provider.code,
+                    ...(provider.earlierCodes ?? []),
+                  ].slice(0, EARLIER_CODES),
+                }
+              : {}),
           })
         }
 
         if (action === "verify" && provider.type === "code") {
           const code = formText(fd, "code", 32)
-          if (!(await codeAccepted(provider.email, code, provider.code)))
+          if (
+            !(await codeAccepted(
+              provider.email,
+              code,
+              provider.code,
+              provider.earlierCodes,
+            ))
+          )
             return transition(provider, { type: "invalid_code" })
           return transition({
             type: "update",
